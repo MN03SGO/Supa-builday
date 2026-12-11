@@ -193,6 +193,7 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
            profile: SystemProfile = typer.Option(SystemProfile.STANDARD, "--profile", help="Linux check profile."),
            suid_allowlist: Optional[Path] = typer.Option(None, "--suid-allowlist", help="File of allowed SUID/SGID paths for standard/deep scans."),
            service_allowlist: Optional[Path] = typer.Option(None, "--service-account-allowlist", help="File of exempt service accounts."),
+           listener_allowlist: Optional[Path] = typer.Option(None, "--listener-allowlist", help="File of allowed listener ports or processes."),
            walk_max_entries: int = typer.Option(250000, "--walk-max-entries", min=1, help="Maximum filesystem entries."),
            walk_timeout: float = typer.Option(15.0, "--walk-timeout", min=0.01, help="Maximum traversal time in seconds."),
            exclude_path: Optional[list[Path]] = typer.Option(None, "--exclude-path", help="Absolute path to exclude; repeatable."),
@@ -215,7 +216,8 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
     try:
         inspector = SystemSecurityInspector(root=root, profile=profile.value, suid_allowlist=suid_allowlist,
                                             service_allowlist=service_allowlist, max_entries=walk_max_entries,
-                                            max_seconds=walk_timeout, exclude_paths=tuple(exclude_path or ()))
+                                            max_seconds=walk_timeout, exclude_paths=tuple(exclude_path or ()),
+                                            listener_allowlist=listener_allowlist)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()

@@ -25,6 +25,10 @@ DEFAULT_SUID = frozenset({
 DEFAULT_SERVICE_ACCOUNTS = frozenset({"postgres", "sync", "shutdown", "halt"})
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "glusterfs", "fuse.sshfs", "sshfs"}
 PRUNED_NAMES = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", ".cargo", "target"})
+SENSITIVE_PORTS = frozenset({22, 23, 3389, 5432, 3306, 6379, 27017})
+SENSITIVE_PROCESSES = frozenset({"sshd", "ssh", "sshd-session", "telnetd", "in.telnetd", "xrdp", "xvnc",
+                                 "xtigervnc", "vncserver", "postgres", "postmaster", "mysqld", "mariadbd",
+                                 "redis-server", "mongod"})
 
 
 class Unknown(Exception):
@@ -71,7 +75,7 @@ def evaluate(rule, target, context, function):
 
 class Context:
     def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
-                 service_allowlist=None, exclude_paths=()):
+                 service_allowlist=None, exclude_paths=(), listener_allowlist=None):
         self.inspector = inspector
         self.privileged = privileged
         self.allowlist = suid_allowlist
@@ -79,6 +83,7 @@ class Context:
         self.max_seconds = max_seconds
         self.service_allowlist = service_allowlist
         self.exclude_paths = exclude_paths
+        self.listener_allowlist = listener_allowlist
 
     def read(self, path):
         with self.inspector._path(path).open("r", encoding="utf-8") as stream:
@@ -549,7 +554,7 @@ def sudo_nopasswd(ctx):
 
 
 NETWORK_RULES = (
-    Rule("sys.network.exposed_listeners", "ss -tlnp", "medium", "high", "Hay puertos TCP escuchando en todas las interfaces",
+    Rule("sys.network.exposed_listeners", "ss -tlnp", "low", "high", "Hay puertos TCP escuchando en todas las interfaces",
          "Configure cada servicio indicado para escuchar en 127.0.0.1 o ::1 cuando no requiera acceso remoto.",
          "ss -tln", CIS, False, "standard"),
     Rule("sys.network.firewall", "firewall", "high", "medium", "El firewall no tiene una política de entrada restrictiva",
@@ -562,20 +567,73 @@ def exposed_listeners(ctx):
     text = ctx.command(["ss", "-tln"])
     if not text.strip():
         raise Unknown("La salida de ss está vacía")
-    exposed = []
-    for line in text.splitlines():
-        fields = line.split()
-        if not fields or fields[0].lower() in ("state", "netid"):
+    ports, allowed_processes = set(), set()
+    if ctx.listener_allowlist is not None:
+        try:
+            with Path(ctx.listener_allowlist).open("r", encoding="utf-8") as stream:
+                allowlist = stream.read(1024 * 1024 + 1)
+            if len(allowlist) > 1024 * 1024:
+                raise Unknown("Lista de escuchas demasiado grande")
+            for number, raw in enumerate(allowlist.splitlines(), 1):
+                entry = raw.split("#", 1)[0].strip()
+                if not entry:
+                    continue
+                key, sep, value = entry.partition(":")
+                if sep and key == "port" and value.isdecimal() and 1 <= int(value) <= 65535:
+                    ports.add(int(value))
+                elif sep and key == "process" and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
+                    allowed_processes.add(value.lower())
+                else:
+                    raise Unknown(f"Entrada inválida en lista de escuchas, línea {number}")
+        except (OSError, UnicodeError) as exc:
+            raise Unknown(f"No se pudo leer la lista de escuchas: {exc}") from exc
+
+    def parse(output):
+        rows = []
+        for line in output.splitlines():
+            fields = line.split()
+            if not fields or fields[0].lower() in ("state", "netid"):
+                continue
+            if len(fields) < 5:
+                raise Unknown("Salida de ss incompleta")
+            address = fields[3]
+            host, separator, port = address.rpartition(":")
+            if not separator or not port.isdigit() or not 1 <= int(port) <= 65535:
+                raise Unknown(f"Dirección de escucha no reconocida: {address}")
+            host = host.strip("[]")
+            if host in ("0.0.0.0", "::", "*"):
+                names = {name.lower() for name in re.findall(r'\("([^"\n]+)",pid=', line)}
+                rows.append((host, int(port), names))
+        return rows
+
+    rows = parse(text)
+    extra, missing_processes = {}, set()
+    if any(not names for _host, _port, names in rows):
+        try:
+            for host, port, names in parse(ctx.command(["ss", "-tlnp"])):
+                extra.setdefault((host, port), set()).update(names)
+                if not names:
+                    missing_processes.add((host, port))
+        except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired):
+            pass  # Process details are optional when permissions or the tool do not allow them.
+    exposed, sensitive, inferred = [], False, False
+    for host, port, names in rows:
+        names = names or extra.get((host, port), set())
+        if port in ports or (names and names.issubset(allowed_processes) and (host, port) not in missing_processes):
             continue
-        if len(fields) < 5:
-            raise Unknown("Salida de ss incompleta")
-        address = fields[3]
-        host, separator, port = address.rpartition(":")
-        if not separator or not port.isdigit():
-            raise Unknown(f"Dirección de escucha no reconocida: {address}")
-        if host.strip("[]") in ("0.0.0.0", "::", "*"):
-            exposed.append(line.strip() if "users:(" in line else line.strip() + " (proceso no disponible)")
-    return ("fail" if exposed else "pass", "Escuchas expuestas: " + ("; ".join(exposed) if exposed else "ninguna"))
+        display = f"[{host}]:{port}" if host == "::" else f"{host}:{port}"
+        process_text = ", ".join(sorted(names)) if names else "proceso no disponible"
+        if names and (host, port) in missing_processes:
+            process_text += ", otros procesos no disponibles"
+        exposed.append(f"{display} {process_text}")
+        by_process = bool(names.intersection(SENSITIVE_PROCESSES))
+        by_port = port in SENSITIVE_PORTS or 5900 <= port <= 5999
+        sensitive |= by_process or by_port
+        inferred |= by_port and not by_process
+    if not exposed:
+        return "pass", "Escuchas expuestas no exceptuadas: ninguna"
+    return ("fail", "Escuchas expuestas:\n" + "\n".join(sorted(set(exposed))),
+            "medium" if sensitive and inferred else "high", None, "medium" if sensitive else "low")
 
 
 def firewall(ctx):
@@ -803,8 +861,8 @@ def all_rules(profile):
 
 
 def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
-               service_allowlist=None, exclude_paths=()):
-    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist, exclude_paths)
+               service_allowlist=None, exclude_paths=(), listener_allowlist=None):
+    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist, exclude_paths, listener_allowlist)
     results = ssh_results(ctx, target)
     results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(FILE_RULES[:2], (lambda: ssh_directory(ctx), lambda: ssh_keys(ctx))))
     results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(ACCOUNT_RULES,
