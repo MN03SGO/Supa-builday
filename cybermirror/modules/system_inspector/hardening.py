@@ -23,6 +23,7 @@ DEFAULT_SUID = frozenset({
 })
 DEFAULT_SERVICE_ACCOUNTS = frozenset({"postgres", "sync", "shutdown", "halt"})
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "glusterfs", "fuse.sshfs", "sshfs"}
+PRUNED_NAMES = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", ".cargo", "target"})
 
 
 class Unknown(Exception):
@@ -66,13 +67,14 @@ def evaluate(rule, target, context, function):
 
 class Context:
     def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
-                 service_allowlist=None):
+                 service_allowlist=None, exclude_paths=()):
         self.inspector = inspector
         self.privileged = privileged
         self.allowlist = suid_allowlist
         self.max_entries = max_entries
         self.max_seconds = max_seconds
         self.service_allowlist = service_allowlist
+        self.exclude_paths = exclude_paths
 
     def read(self, path):
         with self.inspector._path(path).open("r", encoding="utf-8") as stream:
@@ -208,7 +210,7 @@ class Context:
         mounts = self.mounts
         excluded = [path for path, kind, _ in mounts if kind in NETWORK_FS or kind.startswith("fuse.")]
         root = self.inspector.root or Path("/")
-        base_dev = root.stat().st_dev
+        root_devices = {}
         started = time.monotonic()
         count, visited, bad_suid, bad_dirs, incomplete = 0, 0, [], [], []
         if self.allowlist is None:
@@ -228,14 +230,24 @@ class Context:
                         allowlist.add(value)
             except (OSError, UnicodeError) as exc:
                 raise Unknown(f"No se pudo leer la lista SUID: {exc}") from exc
-        paths = ("/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt", "/home", "/tmp", "/var/tmp")
-        stack = list(paths)
+        try:
+            with os.scandir(root) as entries:
+                libraries = sorted("/" + item.name for item in entries if item.name.startswith("lib"))
+        except OSError as exc:
+            raise Unknown(f"No se pueden enumerar las raíces /lib*: {exc}") from exc
+        paths = ["/usr", "/bin", "/sbin", *libraries, "/opt", "/etc"]
+        if self.inspector.profile == "deep":
+            paths.extend(("/home", "/tmp", "/var/tmp"))
+        stack = [(path, path) for path in reversed(paths)]
         while stack:
+            logical, origin = stack.pop()
             if time.monotonic() - started >= self.max_seconds or count >= self.max_entries:
-                incomplete.append(f"Límite de recorrido alcanzado: {count} entradas")
+                pending = sorted({origin, *(source for _, source in stack)})
+                incomplete.append(f"Límite de recorrido alcanzado: {count} entradas; raíces incompletas: {', '.join(pending)}")
                 break
-            logical = stack.pop()
-            if any(logical == p or logical.startswith(p.rstrip("/") + "/") for p in excluded):
+            if Path(logical).name in PRUNED_NAMES or any(
+                logical == p or logical.startswith(p.rstrip("/") + "/") for p in (*excluded, *self.exclude_paths)
+            ):
                 continue
             try:
                 if self.inspector.root is not None and (self.inspector.root / logical.lstrip("/")).is_symlink():
@@ -247,7 +259,11 @@ class Context:
             except OSError as exc:
                 incomplete.append(f"No se puede inspeccionar {logical}: {exc}")
                 continue
-            if stat.S_ISLNK(info.st_mode) or info.st_dev != base_dev:
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if logical == origin:
+                root_devices[origin] = info.st_dev
+            if info.st_dev != root_devices.get(origin):
                 continue
             count += 1
             visited += 1
@@ -260,10 +276,11 @@ class Context:
                     with os.scandir(path) as iterator:
                         for entry in iterator:
                             if time.monotonic() - started >= self.max_seconds or count + len(stack) >= self.max_entries:
-                                incomplete.append(f"Límite de recorrido alcanzado: {self.max_entries} entradas")
+                                pending = sorted({origin, *(source for _, source in stack)})
+                                incomplete.append(f"Límite de recorrido alcanzado: {count} entradas; raíces incompletas: {', '.join(pending)}")
                                 stack.clear()
                                 break
-                            stack.append(logical.rstrip("/") + "/" + entry.name)
+                            stack.append((logical.rstrip("/") + "/" + entry.name, origin))
                 except OSError as exc:
                     incomplete.append(f"No se puede listar {logical}: {exc}")
         if not visited:
@@ -716,10 +733,10 @@ def automatic_updates(ctx):
 WALK_RULES = (
     Rule("sys.files.unexpected_suid_sgid", "suid/sgid", "high", "medium", "Hay archivos SUID/SGID fuera de la lista base",
          "Revise cada archivo indicado; si no requiere privilegios, ejecute chmod u-s,g-s RUTA.",
-         "find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt /home /tmp /var/tmp -xdev -type f -perm /6000 -print", CIS, False, "deep"),
+         "find /usr /opt /etc -xdev -type f -perm /6000 -print", CIS, False, "standard"),
     Rule("sys.files.world_writable_directories", "world-writable", "high", "high", "Hay directorios escribibles por todos sin sticky bit",
          "Para cada directorio compartido indicado ejecute chmod +t RUTA; si no debe ser público, ejecute chmod o-w RUTA.",
-         "find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt /home /tmp /var/tmp -xdev -type d -perm -0002 ! -perm -1000 -print", CIS, False, "deep"),
+         "find /usr /opt /etc -xdev -type d -perm -0002 ! -perm -1000 -print", CIS, False, "standard"),
 )
 
 
@@ -740,8 +757,8 @@ def all_rules(profile):
 
 
 def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
-               service_allowlist=None):
-    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist)
+               service_allowlist=None, exclude_paths=()):
+    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist, exclude_paths)
     results = ssh_results(ctx, target)
     results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(FILE_RULES[:2], (lambda: ssh_directory(ctx), lambda: ssh_keys(ctx))))
     results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(ACCOUNT_RULES,
@@ -753,6 +770,6 @@ def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_
         results.extend(evaluate(rule, target, ctx, lambda path=rule.subject: mount_options(ctx, path)) for rule in MOUNT_RULES)
         results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(SERVICE_RULES,
                        (lambda: mac_enforcement(ctx), lambda: auditd(ctx), lambda: automatic_updates(ctx))))
-    if profile == "deep":
+    if profile in ("standard", "deep"):
         results.extend(evaluate(rule, target, ctx, lambda index=index: walk_result(ctx, index)) for index, rule in enumerate(WALK_RULES))
     return results

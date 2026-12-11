@@ -191,8 +191,11 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
            scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file; local host and loopback targets are exempt."),
            root: Optional[Path] = typer.Option(None, "--root", help="Test fixture root; host commands and history saving are disabled."),
            profile: SystemProfile = typer.Option(SystemProfile.STANDARD, "--profile", help="Linux check profile."),
-           suid_allowlist: Optional[Path] = typer.Option(None, "--suid-allowlist", help="File of allowed SUID/SGID paths for deep scans."),
+           suid_allowlist: Optional[Path] = typer.Option(None, "--suid-allowlist", help="File of allowed SUID/SGID paths for standard/deep scans."),
            service_allowlist: Optional[Path] = typer.Option(None, "--service-account-allowlist", help="File of exempt service accounts."),
+           walk_max_entries: int = typer.Option(250000, "--walk-max-entries", min=1, help="Maximum filesystem entries."),
+           walk_timeout: float = typer.Option(15.0, "--walk-timeout", min=0.01, help="Maximum traversal time in seconds."),
+           exclude_path: Optional[list[Path]] = typer.Option(None, "--exclude-path", help="Absolute path to exclude; repeatable."),
            db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
            no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
            label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -211,9 +214,10 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
             typer.echo("Test root: host commands and history saving are disabled.", err=True)
     try:
         inspector = SystemSecurityInspector(root=root, profile=profile.value, suid_allowlist=suid_allowlist,
-                                            service_allowlist=service_allowlist)
+                                            service_allowlist=service_allowlist, max_entries=walk_max_entries,
+                                            max_seconds=walk_timeout, exclude_paths=tuple(exclude_path or ()))
     except ValueError as exc:
-        raise typer.BadParameter(str(exc), param_hint="--root") from exc
+        raise typer.BadParameter(str(exc)) from exc
     target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()
     validate_label(target, db, label)
     engine = AuditEngine()
