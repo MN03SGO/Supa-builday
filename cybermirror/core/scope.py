@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from cybermirror.core.models import local_host_target
+
 
 class ScopeError(ValueError):
     """The requested target is outside the configured authorization scope."""
@@ -36,7 +38,7 @@ def parse_url(value: str):
 
 def check_scope(target: str, path: Path | None = None) -> None:
     """Allow localhost or targets matching an explicit host, URL base, or literal IP network."""
-    if target == "localhost":
+    if target in ("localhost", local_host_target()):
         return
     scheme, host, port, url_path = parse_url(target)
     try:

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from cybermirror.core.checks import check
-from cybermirror.core.models import CheckResult
+from cybermirror.core.models import CheckResult, local_host_target
 
 MODULE = "system_inspector"
 
@@ -23,8 +23,8 @@ class SystemSecurityInspector:
         self.timeout = SystemSettings(timeout_seconds=timeout).timeout_seconds
 
     def scan(self, target: str) -> list[CheckResult]:
-        if target != "localhost":
-            raise ValueError("The system inspector only supports localhost")
+        if target not in ("localhost", local_host_target()):
+            raise ValueError("The system inspector only supports the local host")
         results = []
         if platform.system() != "Linux":
             return [check(MODULE, target, ident, subject, "unknown", detail="Linux checks unavailable")
