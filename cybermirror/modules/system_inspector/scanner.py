@@ -39,7 +39,7 @@ class LocalCommandRunner:
 class FixtureCommandRunner:
     """Do not execute host commands when inspecting an alternative test root."""
 
-    disabled_reason = "Los comandos están deshabilitados para la raíz de prueba"
+    disabled_reason = "Commands are disabled for the test root"
 
     def which(self, name: str) -> str | None:
         return None
@@ -116,16 +116,16 @@ class SystemSecurityInspector:
             for path in ("/etc/passwd", "/etc/shadow"):
                 results.append(check(MODULE, target, "sys.unsafe_permissions", path, "unknown", severity="high",
                                      confidence="high", evidence="Linux checks unavailable", detail="Linux checks unavailable",
-                                     remediation=f"Ejecute chmod {'644' if path == '/etc/passwd' else '640'} {path}.",
+                                     remediation=f"Run chmod {'644' if path == '/etc/passwd' else '640'} {path}.",
                                      verify=f"stat -c '%a %U:%G' {path}", references=("CIS Distribution Independent Linux Benchmark",)))
             if self.profile != "basic":
                 results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium",
                                      evidence="Linux checks unavailable", detail="Linux checks unavailable", verify="apt list --upgradable",
-                                     remediation="Ejecute sudo apt update && sudo apt upgrade tras revisar los cambios.",
+                                     remediation="Run sudo apt update && sudo apt upgrade after reviewing the changes.",
                                      references=("CIS Distribution Independent Linux Benchmark",)))
             return results
         for path, unsafe in (("/etc/passwd", 0o022), ("/etc/shadow", 0o007)):
-            remediation = f"Ejecute chmod {'644' if path == '/etc/passwd' else '640'} {path}."
+            remediation = f"Run chmod {'644' if path == '/etc/passwd' else '640'} {path}."
             verify = f"stat -c '%a %U:%G' {path}"
             try:
                 mode = stat.S_IMODE(self._path(path).stat().st_mode)
@@ -149,16 +149,16 @@ class SystemSecurityInspector:
                     results.append(check(MODULE, target, "sys.package_updates", "apt", "fail" if count else "pass",
                                          title="Pending package updates", description="APT's local package lists were inspected without refreshing them; results may be stale.",
                                          severity="low", evidence=f"Upgradable packages: {count}", confidence="medium",
-                                         remediation="Revise los paquetes y ejecute sudo apt update && sudo apt upgrade según el proceso de cambios.",
+                                         remediation="Review the packages and run sudo apt update && sudo apt upgrade using your change process.",
                                          verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",),
                                          detail=f"Upgradable packages: {count}"))
                 else:
-                    results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=f"apt exit code: {proc.returncode}", remediation="Ejecute sudo apt update && sudo apt upgrade tras revisar los cambios.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=f"apt exit code: {proc.returncode}"))
+                    results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=f"apt exit code: {proc.returncode}", remediation="Run sudo apt update && sudo apt upgrade after reviewing the changes.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=f"apt exit code: {proc.returncode}"))
             except (OSError, subprocess.TimeoutExpired) as exc:
-                results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=type(exc).__name__, remediation="Ejecute sudo apt update && sudo apt upgrade tras revisar los cambios.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=type(exc).__name__))
+                results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=type(exc).__name__, remediation="Run sudo apt update && sudo apt upgrade after reviewing the changes.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=type(exc).__name__))
         elif self.profile != "basic":
             detail = "Commands disabled for test root" if isinstance(self.runner, FixtureCommandRunner) else "apt not found"
-            results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=detail, remediation="Ejecute sudo apt update && sudo apt upgrade tras revisar los cambios.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=detail))
+            results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=detail, remediation="Run sudo apt update && sudo apt upgrade after reviewing the changes.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=detail))
         results.extend(run_checks(self, target, self.profile, self.privileged, self.suid_allowlist,
                                   self.max_entries, self.max_seconds, self.service_allowlist, self.exclude_paths,
                                   self.listener_allowlist))

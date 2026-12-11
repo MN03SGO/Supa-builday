@@ -135,9 +135,9 @@ def test_root_is_identified_in_every_output(fmt, tmp_path, fixture_root):
     elif fmt == "sarif":
         run = json.loads(result.stdout)["runs"][0]
         assert run["properties"]["test_root"] == str(fixture_root)
-        assert "no es una auditoría del sistema real" in run["invocations"][0]["toolExecutionNotifications"][0]["message"]["text"]
+        assert "this is not an audit of the real system" in run["invocations"][0]["toolExecutionNotifications"][0]["message"]["text"]
     else:
-        assert "no es una auditoría del sistema real" in result.stdout
+        assert "this is not an audit of the real system" in result.stdout
 
 
 def test_fixture_and_host_have_distinct_targets(monkeypatch, fixture_root):

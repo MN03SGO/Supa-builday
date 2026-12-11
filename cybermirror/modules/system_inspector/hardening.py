@@ -61,8 +61,8 @@ def evaluate(rule, target, context, function):
         if rule.check_id == "sys.kernel.auditd" and not getattr(context.inspector.runner, "disabled_reason", None):
             missing = [name for name in ("auditd", "auditctl") if not context.inspector.runner.which(name)]
             if missing:
-                return outcome(rule, target, "fail", ", ".join(missing) + " no está instalado o no se encuentra en las rutas del sistema")
-        return outcome(rule, target, "unknown", "Se requieren privilegios de root")
+                return outcome(rule, target, "fail", ", ".join(missing) + " is not installed or not found in the system paths")
+        return outcome(rule, target, "unknown", "Root privileges are required")
     try:
         status, evidence, *confidence = function()
         if len(confidence) > 2 and confidence[2] is not None:
@@ -89,15 +89,15 @@ class Context:
         with self.inspector._path(path).open("r", encoding="utf-8") as stream:
             content = stream.read(1024 * 1024 + 1)
         if len(content) > 1024 * 1024:
-            raise Unknown(f"Archivo demasiado grande: {path}")
+            raise Unknown(f"File too large: {path}")
         return content
 
     def command(self, args):
         if not self.inspector.runner.which(args[0]):
-            raise Unknown(f"Herramienta no disponible: {args[0]}")
+            raise Unknown(f"Tool unavailable: {args[0]}")
         proc = self.inspector.runner.run(args, timeout=self.inspector.timeout)
         if proc.returncode != 0:
-            raise Unknown(f"{args[0]} terminó con código {proc.returncode}")
+            raise Unknown(f"{args[0]} exited with code {proc.returncode}")
         return proc.stdout
 
     @property
@@ -113,7 +113,7 @@ class Context:
 
     def _read_ssh(self):
         if not self.privileged:
-            raise Unknown("Se requieren privilegios de root para la configuración efectiva de SSH")
+            raise Unknown("Root privileges are required to inspect effective SSH settings")
         if self.inspector.runner.which("sshd"):
             text = self.command(["sshd", "-T"])
             values = {}
@@ -132,14 +132,14 @@ class Context:
         def parse(logical, depth=0):
             nonlocal active
             if depth > 8 or logical in seen:
-                raise Unknown("Inclusiones SSH cíclicas o demasiado profundas")
+                raise Unknown("SSH includes are cyclic or too deeply nested")
             seen.add(logical)
             text = self.read(logical)
             for line in text.splitlines():
                 try:
                     tokens = shlex.split(line, comments=True)
                 except ValueError as exc:
-                    raise Unknown(f"Directiva SSH inválida en {logical}") from exc
+                    raise Unknown(f"Invalid SSH directive in {logical}") from exc
                 if not tokens:
                     continue
                 if "=" in tokens[0]:
@@ -151,24 +151,24 @@ class Context:
                         first = arguments[0][1:]
                         arguments = ([first] if first else []) + arguments[1:]
                 if not key or not arguments:
-                    raise Unknown(f"Directiva SSH inválida en {logical}")
+                    raise Unknown(f"Invalid SSH directive in {logical}")
                 key, raw_value = key.lower(), " ".join(arguments)
                 value = raw_value.lower()
                 if key == "match":
                     active = False
                 elif key == "include":
                     if not active:
-                        raise Unknown("No se puede evaluar Include dentro de Match sin sshd -T")
+                        raise Unknown("Cannot evaluate Include inside Match without sshd -T")
                     if any(any(char.isspace() for char in arg) for arg in arguments):
-                        raise Unknown("Include SSH con espacios no soportado")
+                        raise Unknown("SSH Include paths containing spaces are not supported")
                     for pattern in arguments:
                         if not pattern.startswith("/"):
                             pattern = "/etc/ssh/" + pattern
                         if ".." in Path(pattern).parts:
-                            raise Unknown("Ruta Include SSH inválida")
+                            raise Unknown("Invalid SSH Include path")
                         parent = Path(pattern).parent
                         if any(char in str(parent) for char in "*?["):
-                            raise Unknown("Include SSH con directorios dinámicos no soportado")
+                            raise Unknown("SSH Include with wildcard directories is not supported")
                         directory = self.inspector._path(str(parent))
                         try:
                             with os.scandir(directory) as entries:
@@ -176,7 +176,7 @@ class Context:
                         except FileNotFoundError:
                             names = []
                         except OSError as exc:
-                            raise Unknown(f"No se puede leer Include SSH {parent}: {exc}") from exc
+                            raise Unknown(f"Cannot read SSH Include {parent}: {exc}") from exc
                         for name in names:
                             parse(str(parent / name), depth + 1)
                 elif active:
@@ -194,10 +194,10 @@ class Context:
                 continue
             fields = line.split(":")
             if len(fields) != 7 or not fields[2].isdigit():
-                raise Unknown("Entrada inválida en /etc/passwd")
+                raise Unknown("Invalid entry in /etc/passwd")
             rows.append(fields)
         if not rows:
-            raise Unknown("/etc/passwd está vacío")
+            raise Unknown("/etc/passwd is empty")
         return rows
 
     @cached_property
@@ -206,11 +206,11 @@ class Context:
         for line in self.read("/proc/mounts").splitlines():
             parts = line.split()
             if len(parts) < 4:
-                raise Unknown("Entrada inválida en /proc/mounts")
+                raise Unknown("Invalid entry in /proc/mounts")
             path = parts[1].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
             rows.append((path, parts[2], set(parts[3].split(","))))
         if not rows:
-            raise Unknown("No hay información de montajes")
+            raise Unknown("Mount information is unavailable")
         return rows
 
     @property
@@ -226,7 +226,7 @@ class Context:
 
     def _walk(self):
         if self.max_entries <= 0 or self.max_seconds <= 0:
-            raise Unknown("Límite de recorrido inválido")
+            raise Unknown("Invalid traversal limit")
         mounts = self.mounts
         excluded = [path for path, kind, _ in mounts if kind in NETWORK_FS or kind.startswith("fuse.")]
         root = self.inspector.root or Path("/")
@@ -240,21 +240,21 @@ class Context:
                 with Path(self.allowlist).open("r", encoding="utf-8") as stream:
                     text = stream.read(1024 * 1024 + 1)
                 if len(text) > 1024 * 1024:
-                    raise Unknown("Lista SUID demasiado grande")
+                    raise Unknown("SUID allowlist is too large")
                 allowlist = set()
                 for line in text.splitlines():
                     value = line.split("#", 1)[0].strip()
                     if value:
                         if not value.startswith("/") or ".." in Path(value).parts:
-                            raise Unknown("Ruta inválida en la lista SUID")
+                            raise Unknown("Invalid path in SUID allowlist")
                         allowlist.add(value)
             except (OSError, UnicodeError) as exc:
-                raise Unknown(f"No se pudo leer la lista SUID: {exc}") from exc
+                raise Unknown(f"Cannot read SUID allowlist: {exc}") from exc
         try:
             with os.scandir(root) as entries:
                 libraries = sorted("/" + item.name for item in entries if item.name.startswith("lib"))
         except OSError as exc:
-            raise Unknown(f"No se pueden enumerar las raíces /lib*: {exc}") from exc
+            raise Unknown(f"Cannot enumerate /lib* roots: {exc}") from exc
         paths = ["/usr", "/bin", "/sbin", *libraries, "/opt", "/etc"]
         if self.inspector.profile == "deep":
             paths.extend(("/home", "/tmp", "/var/tmp"))
@@ -263,7 +263,7 @@ class Context:
             logical, origin = stack.pop()
             if time.monotonic() - started >= self.max_seconds or count >= self.max_entries:
                 pending = sorted({origin, *(source for _, source in stack)})
-                incomplete.append(f"Límite de recorrido alcanzado: {count} entradas; raíces incompletas: {', '.join(pending)}")
+                incomplete.append(f"Traversal limit reached: {count} entries; incomplete roots: {', '.join(pending)}")
                 break
             if Path(logical).name in PRUNED_NAMES or any(
                 logical == p or logical.startswith(p.rstrip("/") + "/") for p in (*excluded, *self.exclude_paths)
@@ -277,7 +277,7 @@ class Context:
             except FileNotFoundError:
                 continue
             except OSError as exc:
-                incomplete.append(f"No se puede inspeccionar {logical}: {exc}")
+                incomplete.append(f"Cannot inspect {logical}: {exc}")
                 continue
             if stat.S_ISLNK(info.st_mode):
                 continue
@@ -297,14 +297,14 @@ class Context:
                         for entry in iterator:
                             if time.monotonic() - started >= self.max_seconds or count + len(stack) >= self.max_entries:
                                 pending = sorted({origin, *(source for _, source in stack)})
-                                incomplete.append(f"Límite de recorrido alcanzado: {count} entradas; raíces incompletas: {', '.join(pending)}")
+                                incomplete.append(f"Traversal limit reached: {count} entries; incomplete roots: {', '.join(pending)}")
                                 stack.clear()
                                 break
                             stack.append((logical.rstrip("/") + "/" + entry.name, origin))
                 except OSError as exc:
-                    incomplete.append(f"No se puede listar {logical}: {exc}")
+                    incomplete.append(f"Cannot list {logical}: {exc}")
         if not visited:
-            incomplete.append("No hay rutas disponibles para recorrer")
+            incomplete.append("No paths are available for traversal")
         return bad_suid, bad_dirs, count, incomplete
 
 
@@ -321,18 +321,18 @@ SYSCTL_VALUES = {
 
 
 SSH_RULES = (
-    Rule("sys.ssh.permit_root_login", "PermitRootLogin", "high", "high", "SSH permite acceso directo de root",
-         "En /etc/ssh/sshd_config establezca PermitRootLogin no y recargue sshd según su procedimiento.", "sshd -T | grep '^permitrootlogin '", SSH_REF, True),
-    Rule("sys.ssh.password_authentication", "PasswordAuthentication", "medium", "high", "SSH permite autenticación por contraseña",
-         "En /etc/ssh/sshd_config establezca PasswordAuthentication no y recargue sshd tras verificar las claves.", "sshd -T | grep '^passwordauthentication '", SSH_REF, True),
-    Rule("sys.ssh.empty_passwords", "PermitEmptyPasswords", "high", "high", "SSH permite contraseñas vacías",
-         "En /etc/ssh/sshd_config establezca PermitEmptyPasswords no y recargue sshd.", "sshd -T | grep '^permitemptypasswords '", SSH_REF, True),
-    Rule("sys.ssh.x11_forwarding", "X11Forwarding", "low", "high", "SSH permite reenvío X11",
-         "En /etc/ssh/sshd_config establezca X11Forwarding no y recargue sshd.", "sshd -T | grep '^x11forwarding '", SSH_REF, True),
-    Rule("sys.ssh.max_auth_tries", "MaxAuthTries", "low", "high", "SSH permite demasiados intentos de autenticación",
-         "En /etc/ssh/sshd_config establezca MaxAuthTries 4 y recargue sshd.", "sshd -T | grep '^maxauthtries '", SSH_REF, True),
-    Rule("sys.ssh.weak_algorithms", "algorithms", "high", "high", "SSH anuncia algoritmos criptográficos débiles",
-         "En sshd_config configure Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com; MACs hmac-sha2-256-etm@openssh.com; KexAlgorithms curve25519-sha256. Compruebe compatibilidad con sshd -t antes de recargar.",
+    Rule("sys.ssh.permit_root_login", "PermitRootLogin", "high", "high", "SSH permits direct root login",
+         "Set PermitRootLogin no in /etc/ssh/sshd_config and reload sshd using your normal procedure.", "sshd -T | grep '^permitrootlogin '", SSH_REF, True),
+    Rule("sys.ssh.password_authentication", "PasswordAuthentication", "medium", "high", "SSH permits password authentication",
+         "Set PasswordAuthentication no in /etc/ssh/sshd_config and reload sshd after verifying key access.", "sshd -T | grep '^passwordauthentication '", SSH_REF, True),
+    Rule("sys.ssh.empty_passwords", "PermitEmptyPasswords", "high", "high", "SSH permits empty passwords",
+         "Set PermitEmptyPasswords no in /etc/ssh/sshd_config and reload sshd.", "sshd -T | grep '^permitemptypasswords '", SSH_REF, True),
+    Rule("sys.ssh.x11_forwarding", "X11Forwarding", "low", "high", "SSH permits X11 forwarding",
+         "Set X11Forwarding no in /etc/ssh/sshd_config and reload sshd.", "sshd -T | grep '^x11forwarding '", SSH_REF, True),
+    Rule("sys.ssh.max_auth_tries", "MaxAuthTries", "low", "high", "SSH permits too many authentication attempts",
+         "Set MaxAuthTries 4 in /etc/ssh/sshd_config and reload sshd.", "sshd -T | grep '^maxauthtries '", SSH_REF, True),
+    Rule("sys.ssh.weak_algorithms", "algorithms", "high", "high", "SSH advertises weak cryptographic algorithms",
+         "Set Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com; MACs hmac-sha2-256-etm@openssh.com; and KexAlgorithms curve25519-sha256 in sshd_config. Verify compatibility with sshd -t before reloading.",
          "sshd -T | grep -E '^(ciphers|macs|kexalgorithms) '", SSH_REF, True),
 )
 
@@ -340,19 +340,19 @@ SSH_RULES = (
 def ssh_value(context, key, predicate):
     values, confidence, conditional = context.ssh
     if key in conditional:
-        raise Unknown(f"La directiva {key} tiene condiciones Match no evaluadas")
+        raise Unknown(f"Directive {key} has unevaluated Match conditions")
     if key not in values:
-        raise Unknown(f"No se pudo determinar el valor efectivo de {key}")
+        raise Unknown(f"Cannot determine the effective value of {key}")
     value = values[key]
     allowed = {"permitrootlogin": {"yes", "no", "prohibit-password", "without-password", "forced-commands-only"},
                "passwordauthentication": {"yes", "no"}, "permitemptypasswords": {"yes", "no"},
                "x11forwarding": {"yes", "no"}}
     if key in allowed and value not in allowed[key]:
-        raise Unknown(f"Valor no reconocido de {key}: {value}")
+        raise Unknown(f"Unrecognized value for {key}: {value}")
     try:
         passed = predicate(value)
     except ValueError as exc:
-        raise Unknown(f"Valor inválido de {key}: {value}") from exc
+        raise Unknown(f"Invalid value for {key}: {value}") from exc
     return ("pass" if passed else "fail", f"{key}={value}", confidence)
 
 
@@ -360,18 +360,18 @@ def ssh_algorithms(context):
     values, confidence, conditional = context.ssh
     keys = ("ciphers", "macs", "kexalgorithms")
     if any(key in conditional or key not in values for key in keys):
-        raise Unknown("No se pudieron determinar todos los algoritmos efectivos")
+        raise Unknown("Cannot determine all effective algorithms")
     if confidence == "medium" and any(values[key].startswith(("+", "-", "^")) for key in keys):
-        raise Unknown("No se puede resolver una lista relativa de algoritmos sin sshd -T")
+        raise Unknown("Cannot resolve a relative algorithm list without sshd -T")
     weak = [(key, name) for key in keys for name in values[key].split(",")
             if any(pattern in name for pattern in ("-cbc", "arcfour", "3des", "-md5", "-sha1"))]
     if not weak:
-        return "pass", "Algoritmos débiles: ninguno", confidence
+        return "pass", "Weak algorithms: none", confidence
     broken = [(key, name) for key, name in weak if any(pattern in name for pattern in ("-cbc", "arcfour", "3des", "-md5"))
               or (key == "kexalgorithms" and "sha1" in name)]
     if broken:
         severity = "high"
-        provenance = "algoritmo claramente débil"
+        provenance = "clearly broken algorithm"
     else:
         if confidence == "medium":
             configured, conditional = values, set()
@@ -379,13 +379,13 @@ def ssh_algorithms(context):
             try:
                 configured, conditional = context._read_ssh_file()
             except (Unknown, OSError, UnicodeError) as exc:
-                raise Unknown(f"No se pudo determinar el origen de los algoritmos: {exc}") from exc
+                raise Unknown(f"Cannot determine algorithm provenance: {exc}") from exc
         if any(key in conditional for key, _ in weak):
-            raise Unknown("No se puede determinar el origen por condiciones Match")
+            raise Unknown("Cannot determine provenance because of Match conditions")
         explicit = any(key in configured for key, _ in weak)
         severity = "high" if explicit else "low"
-        provenance = "configurado explícitamente" if explicit else "valor predeterminado"
-    return "fail", "Algoritmos débiles (" + provenance + "): " + ", ".join(name for _, name in weak), confidence, None, severity
+        provenance = "explicitly configured" if explicit else "default setting"
+    return "fail", "Weak algorithms (" + provenance + "): " + ", ".join(name for _, name in weak), confidence, None, severity
 
 
 def ssh_results(ctx, target):
@@ -403,13 +403,13 @@ def ssh_results(ctx, target):
 
 
 FILE_RULES = (
-    Rule("sys.ssh.directory_permissions", "/etc/ssh", "medium", "high", "Permisos inseguros en /etc/ssh",
-         "Ejecute chmod 755 /etc/ssh y chown root:root /etc/ssh.", "stat -c '%a %U:%G' /etc/ssh", SSH_REF),
-    Rule("sys.ssh.host_key_permissions", "/etc/ssh/ssh_host_*_key", "high", "high", "Permisos inseguros en claves privadas SSH",
-         "Ejecute chmod 600 /etc/ssh/ssh_host_*_key y chown root:root /etc/ssh/ssh_host_*_key.",
+    Rule("sys.ssh.directory_permissions", "/etc/ssh", "medium", "high", "Unsafe permissions on /etc/ssh",
+         "Run chmod 755 /etc/ssh and chown root:root /etc/ssh.", "stat -c '%a %U:%G' /etc/ssh", SSH_REF),
+    Rule("sys.ssh.host_key_permissions", "/etc/ssh/ssh_host_*_key", "high", "high", "Unsafe SSH private host key permissions",
+         "Run chmod 600 /etc/ssh/ssh_host_*_key and chown root:root /etc/ssh/ssh_host_*_key.",
          "stat -c '%a %U:%G' /etc/ssh/ssh_host_*_key", SSH_REF),
-    Rule("sys.files.cron_permissions", "/etc/cron*", "high", "high", "Archivos de cron modificables por otros usuarios",
-         "Para cada RUTA indicada ejecute chown root:root RUTA y chmod go-w RUTA.",
+    Rule("sys.files.cron_permissions", "/etc/cron*", "high", "high", "Cron files are writable by other users",
+         "For each listed PATH, run chown root:root PATH and chmod go-w PATH.",
          "stat -c '%a %U:%G %n' /etc/crontab /etc/cron.d /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* 2>/dev/null", CIS, False, "standard"),
 )
 
@@ -418,14 +418,14 @@ def ssh_directory(ctx):
     info = ctx.inspector._path("/etc/ssh").stat()
     mode = stat.S_IMODE(info.st_mode)
     return ("pass" if stat.S_ISDIR(info.st_mode) and not mode & 0o022 and info.st_uid == 0 else "fail",
-            f"/etc/ssh modo {mode:04o}, uid {info.st_uid}")
+            f"/etc/ssh mode {mode:04o}, uid {info.st_uid}")
 
 
 def ssh_keys(ctx):
     directory = ctx.inspector._path("/etc/ssh")
     keys = sorted(path for path in directory.iterdir() if re.fullmatch(r"ssh_host_.*_key", path.name))
     if not keys:
-        raise Unknown("No se encontraron claves privadas de host SSH")
+        raise Unknown("No SSH private host keys were found")
     bad, evidence = [], []
     for path in keys:
         logical = "/etc/ssh/" + path.name
@@ -457,22 +457,22 @@ def cron_permissions(ctx):
                 if meta.st_mode & 0o022 or meta.st_uid != 0:
                     bad.append(item)
     if not observed:
-        raise Unknown("No se encontraron archivos o directorios cron")
+        raise Unknown("No cron files or directories were found")
     return ("fail" if bad else "pass", "; ".join(observed))
 
 
 ACCOUNT_RULES = (
-    Rule("sys.accounts.uid_zero", "/etc/passwd", "high", "high", "Hay cuentas adicionales con UID 0",
-         "Cambie el UID de cada cuenta distinta de root con usermod -u UID_USUARIO USUARIO, tras revisar sus archivos.",
+    Rule("sys.accounts.uid_zero", "/etc/passwd", "high", "high", "Additional accounts have UID 0",
+         "After reviewing its files, change each non-root account UID with usermod -u USER_UID USER.",
          "awk -F: '$3 == 0 {print $1}' /etc/passwd"),
-    Rule("sys.accounts.empty_passwords", "/etc/shadow", "critical", "high", "Hay cuentas con contraseñas vacías",
-         "Bloquee cada cuenta afectada con passwd -l USUARIO y configure una contraseña segura si corresponde.",
+    Rule("sys.accounts.empty_passwords", "/etc/shadow", "critical", "high", "Accounts have empty passwords",
+         "Lock each affected account with passwd -l USER and set a strong password if appropriate.",
          "sudo awk -F: '$2 == \"\" {print $1}' /etc/shadow", CIS, True),
-    Rule("sys.accounts.service_shells", "/etc/passwd", "medium", "medium", "Hay cuentas de servicio con shell interactiva",
-         "Ejecute usermod -s /usr/sbin/nologin USUARIO para cada cuenta de servicio que no requiera acceso interactivo.",
+    Rule("sys.accounts.service_shells", "/etc/passwd", "medium", "medium", "Service accounts have interactive shells",
+         "Run usermod -s /usr/sbin/nologin USER for each service account that does not require interactive access.",
          "awk -F: '$3 > 0 && $3 < 1000 {print $1, $3, $7}' /etc/passwd"),
-    Rule("sys.accounts.sudo_nopasswd", "/etc/sudoers", "high", "medium", "Hay reglas sudo NOPASSWD",
-         "Edite con visudo las reglas afectadas y sustituya NOPASSWD: por PASSWD: cuando corresponda.",
+    Rule("sys.accounts.sudo_nopasswd", "/etc/sudoers", "high", "medium", "Sudo NOPASSWD rules are present",
+         "Edit affected rules with visudo and replace NOPASSWD: with PASSWD: where appropriate.",
          "sudo grep -R -n NOPASSWD /etc/sudoers /etc/sudoers.d", CIS, True),
 )
 
@@ -480,7 +480,7 @@ ACCOUNT_RULES = (
 def uid_zero(ctx):
     roots = [row[0] for row in ctx.accounts if int(row[2]) == 0]
     if "root" not in roots:
-        raise Unknown("No se encontró la cuenta root con UID 0")
+        raise Unknown("The root account with UID 0 was not found")
     extra = [name for name in roots if name != "root"]
     return ("fail" if extra else "pass", "UID 0: " + ", ".join(roots))
 
@@ -489,14 +489,14 @@ def empty_passwords(ctx):
     empty = []
     rows = ctx.read("/etc/shadow").splitlines()
     if not rows:
-        raise Unknown("/etc/shadow está vacío")
+        raise Unknown("/etc/shadow is empty")
     for row in rows:
         fields = row.split(":")
         if len(fields) < 2 or not fields[0]:
-            raise Unknown("Entrada inválida en /etc/shadow")
+            raise Unknown("Invalid entry in /etc/shadow")
         if fields[1] == "":
             empty.append(fields[0])
-    return ("fail" if empty else "pass", "Cuentas con contraseña vacía: " + (", ".join(empty) if empty else "ninguna"))
+    return ("fail" if empty else "pass", "Accounts with empty passwords: " + (", ".join(empty) if empty else "none"))
 
 
 def service_shells(ctx):
@@ -507,7 +507,7 @@ def service_shells(ctx):
     else:
         match = re.search(r"(?m)^\s*UID_MIN\s+(\d+)\s*(?:#.*)?$", definitions)
         if not match:
-            raise Unknown("No se pudo determinar UID_MIN en /etc/login.defs")
+            raise Unknown("Cannot determine UID_MIN in /etc/login.defs")
         minimum = int(match.group(1))
     exceptions = DEFAULT_SERVICE_ACCOUNTS
     if ctx.service_allowlist is not None:
@@ -515,21 +515,21 @@ def service_shells(ctx):
             with Path(ctx.service_allowlist).open("r", encoding="utf-8") as stream:
                 text = stream.read(1024 * 1024 + 1)
             if len(text) > 1024 * 1024:
-                raise Unknown("Lista de cuentas de servicio demasiado grande")
+                raise Unknown("Service account allowlist is too large")
             exceptions = set()
             for line in text.splitlines():
                 name = line.split("#", 1)[0].strip()
                 if name:
                     if not re.fullmatch(r"[a-z_][a-z0-9_.-]*\$?", name):
-                        raise Unknown("Cuenta inválida en la lista de excepciones")
+                        raise Unknown("Invalid account in the allowlist")
                     exceptions.add(name)
         except (OSError, UnicodeError) as exc:
-            raise Unknown(f"No se pudo leer la lista de cuentas de servicio: {exc}") from exc
+            raise Unknown(f"Cannot read service account allowlist: {exc}") from exc
     bad = [row[0] for row in ctx.accounts if 0 < int(row[2]) < minimum and row[0] not in exceptions
            and row[6] not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false",
                               "/bin/sync", "/usr/bin/sync", "/sbin/halt", "/sbin/shutdown", "")]
-    return ("fail" if bad else "pass", f"UID 1–{minimum - 1} con shell interactiva: " + (", ".join(bad) if bad else "ninguna")
-            + "; excepciones: " + (", ".join(sorted(exceptions)) or "ninguna"))
+    return ("fail" if bad else "pass", f"UID 1–{minimum - 1} with interactive shells: " + (", ".join(bad) if bad else "none")
+            + "; exceptions: " + (", ".join(sorted(exceptions)) or "none"))
 
 
 def sudo_nopasswd(ctx):
@@ -545,20 +545,20 @@ def sudo_nopasswd(ctx):
             stripped = raw.strip()
             include = re.match(r"^(?:#|@)include(dir)?\s+(\S+)", stripped, re.I)
             if include and (not include.group(1) or include.group(2) != "/etc/sudoers.d"):
-                raise Unknown("Hay inclusiones sudoers que requieren evaluación adicional")
+                raise Unknown("Sudoers includes require further evaluation")
             if stripped.endswith("\\"):
-                raise Unknown("Hay continuaciones sudoers que requieren evaluación adicional")
+                raise Unknown("Sudoers continuations require further evaluation")
             if re.search(r"\bNOPASSWD\s*:", raw.split("#", 1)[0], re.I):
                 matches.append(f"{path}:{number}")
-    return ("fail" if matches else "pass", "Reglas NOPASSWD: " + (", ".join(matches) if matches else "ninguna"))
+    return ("fail" if matches else "pass", "NOPASSWD rules: " + (", ".join(matches) if matches else "none"))
 
 
 NETWORK_RULES = (
-    Rule("sys.network.exposed_listeners", "ss -tlnp", "low", "high", "Hay puertos TCP escuchando en todas las interfaces",
-         "Configure cada servicio indicado para escuchar en 127.0.0.1 o ::1 cuando no requiera acceso remoto.",
+    Rule("sys.network.exposed_listeners", "ss -tlnp", "low", "high", "TCP ports listen on all interfaces",
+         "Configure each listed service to listen on 127.0.0.1 or ::1 when remote access is unnecessary.",
          "ss -tln", CIS, False, "standard"),
-    Rule("sys.network.firewall", "firewall", "high", "medium", "El firewall no tiene una política de entrada restrictiva",
-         "Configure el firewall con política de entrada por defecto DROP o REJECT y habilite únicamente servicios autorizados.",
+    Rule("sys.network.firewall", "firewall", "high", "medium", "Firewall has no restrictive default inbound policy",
+         "Configure a default inbound DROP or REJECT policy and allow only authorized services.",
          "sudo nft list ruleset; sudo ufw status; sudo iptables -S", CIS, True, "standard"),
 )
 
@@ -566,14 +566,14 @@ NETWORK_RULES = (
 def exposed_listeners(ctx):
     text = ctx.command(["ss", "-tln"])
     if not text.strip():
-        raise Unknown("La salida de ss está vacía")
+        raise Unknown("ss output is empty")
     ports, allowed_processes = set(), set()
     if ctx.listener_allowlist is not None:
         try:
             with Path(ctx.listener_allowlist).open("r", encoding="utf-8") as stream:
                 allowlist = stream.read(1024 * 1024 + 1)
             if len(allowlist) > 1024 * 1024:
-                raise Unknown("Lista de escuchas demasiado grande")
+                raise Unknown("Listener allowlist is too large")
             for number, raw in enumerate(allowlist.splitlines(), 1):
                 entry = raw.split("#", 1)[0].strip()
                 if not entry:
@@ -584,9 +584,9 @@ def exposed_listeners(ctx):
                 elif sep and key == "process" and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
                     allowed_processes.add(value.lower())
                 else:
-                    raise Unknown(f"Entrada inválida en lista de escuchas, línea {number}")
+                    raise Unknown(f"Invalid listener allowlist entry, line {number}")
         except (OSError, UnicodeError) as exc:
-            raise Unknown(f"No se pudo leer la lista de escuchas: {exc}") from exc
+            raise Unknown(f"Cannot read listener allowlist: {exc}") from exc
 
     def parse(output):
         rows = []
@@ -595,11 +595,11 @@ def exposed_listeners(ctx):
             if not fields or fields[0].lower() in ("state", "netid"):
                 continue
             if len(fields) < 5:
-                raise Unknown("Salida de ss incompleta")
+                raise Unknown("Incomplete ss output")
             address = fields[3]
             host, separator, port = address.rpartition(":")
             if not separator or not port.isdigit() or not 1 <= int(port) <= 65535:
-                raise Unknown(f"Dirección de escucha no reconocida: {address}")
+                raise Unknown(f"Unrecognized listening address: {address}")
             host = host.strip("[]")
             if host in ("0.0.0.0", "::", "*"):
                 names = {name.lower() for name in re.findall(r'\("([^"\n]+)",pid=', line)}
@@ -622,17 +622,17 @@ def exposed_listeners(ctx):
         if port in ports or (names and names.issubset(allowed_processes) and (host, port) not in missing_processes):
             continue
         display = f"[{host}]:{port}" if host == "::" else f"{host}:{port}"
-        process_text = ", ".join(sorted(names)) if names else "proceso no disponible"
+        process_text = ", ".join(sorted(names)) if names else "process unavailable"
         if names and (host, port) in missing_processes:
-            process_text += ", otros procesos no disponibles"
+            process_text += ", other processes unavailable"
         exposed.append(f"{display} {process_text}")
         by_process = bool(names.intersection(SENSITIVE_PROCESSES))
         by_port = port in SENSITIVE_PORTS or 5900 <= port <= 5999
         sensitive |= by_process or by_port
         inferred |= by_port and not by_process
     if not exposed:
-        return "pass", "Escuchas expuestas no exceptuadas: ninguna"
-    return ("fail", "Escuchas expuestas:\n" + "\n".join(sorted(set(exposed))),
+        return "pass", "No non-exempt exposed listeners"
+    return ("fail", "Exposed listeners:\n" + "\n".join(sorted(set(exposed))),
             "medium" if sensitive and inferred else "high", None, "medium" if sensitive else "low")
 
 
@@ -651,10 +651,10 @@ def firewall(ctx):
         elif match:
             policy = re.search(r"(?im)^default:\s*(deny|reject|allow)\s*\(incoming\)", text)
             if policy:
-                return ("fail" if policy.group(1).lower() == "allow" else "pass", "ufw activo; entrada: " + policy.group(1).lower())
-            uncertainty.append("No se pudo determinar la política de entrada de ufw")
+                return ("fail" if policy.group(1).lower() == "allow" else "pass", "ufw active; inbound: " + policy.group(1).lower())
+            uncertainty.append("Cannot determine the ufw inbound policy")
         elif text:
-            uncertainty.append("No se pudo interpretar el estado de ufw")
+            uncertainty.append("Cannot interpret the ufw status")
     if ctx.inspector.runner.which("nft"):
         try:
             text = ctx.command(["nft", "list", "ruleset"])
@@ -664,12 +664,12 @@ def firewall(ctx):
         if text is None:
             pass
         elif re.search(r"hook\s+input\b[^\n}]*\bpolicy\s+drop\b", text, re.I):
-            return "pass", "nftables: política input drop"
+            return "pass", "nftables: input policy drop"
         elif not text.strip():
             checked.add("nft")
-            inactive.append("nftables: conjunto de reglas vacío")
+            inactive.append("nftables: empty ruleset")
         else:
-            uncertainty.append("No se pudo demostrar una política nftables de entrada restrictiva")
+            uncertainty.append("Cannot establish a restrictive nftables inbound policy")
     if ctx.inspector.runner.which("iptables"):
         try:
             text = ctx.command(["iptables", "-S"])
@@ -679,30 +679,30 @@ def firewall(ctx):
         if text is None:
             pass
         elif re.search(r"(?m)^-P INPUT (DROP|REJECT)\s*$", text):
-            return "pass", "iptables: política INPUT restrictiva"
+            return "pass", "iptables: restrictive INPUT policy"
         elif re.search(r"(?m)^-P INPUT ACCEPT\s*$", text) and not re.search(r"(?m)^-A INPUT\b", text):
             checked.add("iptables")
-            inactive.append("iptables: INPUT ACCEPT sin reglas de entrada")
+            inactive.append("iptables: INPUT ACCEPT with no inbound rules")
         else:
-            uncertainty.append("No se pudo demostrar una política iptables de entrada restrictiva")
+            uncertainty.append("Cannot establish a restrictive iptables inbound policy")
     if uncertainty:
         raise Unknown("; ".join(uncertainty))
     if inactive:
         if checked != {"nft", "iptables"}:
-            raise Unknown("; ".join(inactive) + "; no se pudieron verificar todos los backends del firewall")
+            raise Unknown("; ".join(inactive) + "; not all firewall backends could be verified")
         return "fail", "; ".join(inactive)
-    raise Unknown("No se encontró nft, ufw ni iptables")
+    raise Unknown("nft, ufw, and iptables were not found")
 
 
 SYSCTL_TRADEOFFS = {
-    "kernel.kptr_restrict": "Puede limitar herramientas de diagnóstico y perfiles del kernel.",
-    "kernel.yama.ptrace_scope": "Puede impedir que algunos depuradores se conecten a procesos ajenos.",
-    "net.ipv4.conf.all.rp_filter": "El filtrado estricto puede interferir con rutas asimétricas.",
-    "fs.suid_dumpable": "El valor 2 puede ser configurado por systemd-coredump para gestionar volcados.",
+    "kernel.kptr_restrict": "May restrict kernel diagnostics and profiling tools.",
+    "kernel.yama.ptrace_scope": "May prevent debuggers from attaching to other processes.",
+    "net.ipv4.conf.all.rp_filter": "Strict filtering may interfere with asymmetric routing.",
+    "fs.suid_dumpable": "systemd-coredump may set this value to 2 to manage core dumps.",
 }
 SYSCTL_RULES = tuple(
-    Rule("sys.kernel." + key.replace(".", "_"), key, "low" if key in SYSCTL_TRADEOFFS else "medium", "high", f"Valor inseguro de {key}",
-         f"Añada '{key} = {expected}' en /etc/sysctl.d/99-cybermirror.conf y aplíquelo con sysctl --system. " + SYSCTL_TRADEOFFS.get(key, ""),
+    Rule("sys.kernel." + key.replace(".", "_"), key, "low" if key in SYSCTL_TRADEOFFS else "medium", "high", f"Unsafe value for {key}",
+         f"Add '{key} = {expected}' to /etc/sysctl.d/99-cybermirror.conf and apply it with sysctl --system. " + SYSCTL_TRADEOFFS.get(key, ""),
          f"cat /proc/sys/{key.replace('.', '/')}", KERNEL_REF)
     for key, (expected, _mode) in SYSCTL_KEYS.items()
 )
@@ -714,16 +714,16 @@ def sysctl_value(ctx, key):
     try:
         value = int(raw)
     except ValueError:
-        return "fail", f"Valor sysctl no numérico para {key}: {raw!r}"
+        return "fail", f"Non-numeric sysctl value for {key}: {raw!r}"
     if value not in SYSCTL_VALUES[key]:
-        return "fail", f"Valor sysctl fuera de rango para {key}: {value}"
+        return "fail", f"Out-of-range sysctl value for {key}: {value}"
     passed = value == expected if mode == "eq" else value >= expected
-    return ("pass" if passed else "fail", f"{key}={value}; esperado {'>=' if mode == 'min' else '='}{expected}")
+    return ("pass" if passed else "fail", f"{key}={value}; expected {'>=' if mode == 'min' else '='}{expected}")
 
 
 MOUNT_RULES = tuple(
-    Rule("sys.mount." + name, path, "low", "high", f"Opciones de montaje insuficientes para {path}",
-         f"Configure nodev,nosuid,noexec para {path} en /etc/fstab y remonte según su procedimiento.",
+    Rule("sys.mount." + name, path, "low", "high", f"Insufficient mount options for {path}",
+         f"Configure nodev,nosuid,noexec for {path} in /etc/fstab and remount using your normal procedure.",
          f"findmnt -no TARGET,OPTIONS --target {path}", CIS, False, "standard")
     for name, path in (("tmp", "/tmp"), ("var_tmp", "/var/tmp"), ("dev_shm", "/dev/shm"))
 )
@@ -733,29 +733,29 @@ def mount_options(ctx, target):
     matches = [(path, kind, options) for path, kind, options in ctx.mounts
                if target == path or target.startswith(path.rstrip("/") + "/") or path == "/"]
     if not matches:
-        raise Unknown(f"No se encontró un montaje efectivo para {target}")
+        raise Unknown(f"No effective mount was found for {target}")
     path, _kind, options = max(reversed(matches), key=lambda row: len(row[0]))
     missing = {"nodev", "nosuid", "noexec"} - options
-    note = "; solo falta noexec" if missing == {"noexec"} else ""
+    note = "; only noexec is missing" if missing == {"noexec"} else ""
     if target == "/var/tmp" and path != target:
-        note += "; /var/tmp no es un montaje separado"
-        remediation = ("Cree un montaje bind para /var/tmp con sudo mount --bind /var/tmp /var/tmp y "
-                       "sudo mount -o remount,bind,nodev,nosuid,noexec /var/tmp, o use una partición propia; "
-                       "configure la opción persistente en /etc/fstab.")
-        return ("fail" if missing else "pass", f"{target}: montaje {path}; opciones {','.join(sorted(options))}; faltan {','.join(sorted(missing)) or 'ninguna'}" + note,
+        note += "; /var/tmp is not a separate mount"
+        remediation = ("Create a bind mount for /var/tmp with sudo mount --bind /var/tmp /var/tmp and "
+                       "sudo mount -o remount,bind,nodev,nosuid,noexec /var/tmp, or use a dedicated partition; "
+                       "configure the persistent option in /etc/fstab.")
+        return ("fail" if missing else "pass", f"{target}: mount {path}; options {','.join(sorted(options))}; missing {','.join(sorted(missing)) or 'none'}" + note,
                 None, remediation)
-    return ("fail" if missing else "pass", f"{target}: montaje {path}; opciones {','.join(sorted(options))}; faltan {','.join(sorted(missing)) or 'ninguna'}" + note)
+    return ("fail" if missing else "pass", f"{target}: mount {path}; options {','.join(sorted(options))}; missing {','.join(sorted(missing)) or 'none'}" + note)
 
 
 SERVICE_RULES = (
-    Rule("sys.kernel.mac_enforcement", "AppArmor/SELinux", "high", "medium", "No se pudo confirmar una política MAC activa",
-         "Habilite AppArmor con systemctl enable --now apparmor o ejecute setenforce 1 y configure SELINUX=enforcing en /etc/selinux/config.",
+    Rule("sys.kernel.mac_enforcement", "AppArmor/SELinux", "high", "medium", "An active MAC policy could not be confirmed",
+         "Enable AppArmor with systemctl enable --now apparmor, or run setenforce 1 and set SELINUX=enforcing in /etc/selinux/config.",
          "sudo aa-status --json; getenforce", CIS, False, "standard"),
-    Rule("sys.kernel.auditd", "auditd", "low", "high", "La auditoría del kernel no está habilitada",
-         "Habilite el servicio con systemctl enable --now auditd y configure audit=1 en el arranque.",
+    Rule("sys.kernel.auditd", "auditd", "low", "high", "Kernel auditing is not enabled",
+         "Enable the service with systemctl enable --now auditd and configure audit=1 at boot.",
          "sudo auditctl -s", CIS, True, "standard"),
-    Rule("sys.system.automatic_updates", "APT", "medium", "medium", "Las actualizaciones automáticas APT no están habilitadas",
-         "En /etc/apt/apt.conf.d/20auto-upgrades configure APT::Periodic::Update-Package-Lists \"1\"; y APT::Periodic::Unattended-Upgrade \"1\";.",
+    Rule("sys.system.automatic_updates", "APT", "medium", "medium", "Automatic APT updates are not enabled",
+         "In /etc/apt/apt.conf.d/20auto-upgrades set APT::Periodic::Update-Package-Lists \"1\"; and APT::Periodic::Unattended-Upgrade \"1\";.",
          "apt-config dump | grep -E 'Update-Package-Lists|Unattended-Upgrade'", CIS, False, "standard"),
 )
 
@@ -767,10 +767,10 @@ def mac_enforcement(ctx):
             data = json.loads(ctx.command(["aa-status", "--json"]))
             profiles = data.get("profiles")
             if not isinstance(profiles, dict):
-                raise Unknown("No se pudieron obtener los perfiles AppArmor")
+                raise Unknown("Cannot obtain AppArmor profiles")
             states = [state.lower() for state in profiles.values() if isinstance(state, str)]
             if len(states) != len(profiles) or any(state not in ("enforce", "complain", "kill", "unconfined") for state in states):
-                raise Unknown("No se pudieron interpretar los perfiles AppArmor")
+                raise Unknown("Cannot interpret AppArmor profiles")
             evidence = (f"AppArmor: enforce={states.count('enforce')}, kill={states.count('kill')}, "
                         f"complain={states.count('complain')}, unconfined={states.count('unconfined')}")
             if any(state in ("enforce", "kill") for state in states):
@@ -782,7 +782,7 @@ def mac_enforcement(ctx):
         try:
             value = ctx.command(["getenforce"]).strip().lower()
             if value not in ("enforcing", "permissive", "disabled"):
-                raise Unknown("Estado SELinux no reconocido")
+                raise Unknown("Unrecognized SELinux status")
             if value == "enforcing":
                 return "pass", "; ".join(negative + uncertainty + ["SELinux: enforcing"])
             negative.append("SELinux: " + value)
@@ -792,7 +792,7 @@ def mac_enforcement(ctx):
         raise Unknown("; ".join(uncertainty + negative))
     if negative:
         return "fail", "; ".join(negative)
-    raise Unknown("No se pudo verificar AppArmor ni SELinux")
+    raise Unknown("Cannot verify AppArmor or SELinux")
 
 
 def auditd(ctx):
@@ -800,17 +800,17 @@ def auditd(ctx):
         raise Unknown(ctx.inspector.runner.disabled_reason)
     missing = [name for name in ("auditd", "auditctl") if not ctx.inspector.runner.which(name)]
     if missing:
-        return "fail", ", ".join(missing) + " no está instalado o no se encuentra en las rutas del sistema"
+        return "fail", ", ".join(missing) + " is not installed or not found in the system paths"
     text = ctx.command(["auditctl", "-s"])
     match = re.search(r"(?m)^enabled\s+([012])\s*$", text)
     if not match:
-        raise Unknown("Estado de auditoría no reconocido")
+        raise Unknown("Unrecognized audit status")
     enabled = match.group(1)
     if enabled == "0":
         return "fail", "audit enabled=0"
     pid = re.search(r"(?m)^pid\s+(\d+)\s*$", text)
     if not pid:
-        raise Unknown("No se pudo determinar el proceso auditd")
+        raise Unknown("Cannot determine the auditd process")
     return ("pass" if int(pid.group(1)) > 0 else "fail", f"audit enabled={enabled}; pid={pid.group(1)}")
 
 
@@ -818,7 +818,7 @@ def automatic_updates(ctx):
     if getattr(ctx.inspector.runner, "disabled_reason", None):
         raise Unknown(ctx.inspector.runner.disabled_reason)
     if not ctx.inspector.runner.which("unattended-upgrade"):
-        return "fail", "unattended-upgrade no está instalado o no se encuentra en las rutas del sistema"
+        return "fail", "unattended-upgrade is not installed or not found in the system paths"
     text = ctx.command(["apt-config", "dump"])
     values = {}
     for line in text.splitlines():
@@ -827,19 +827,19 @@ def automatic_updates(ctx):
         if match:
             values[match.group(1).lower()] = int(match.group(2))
         elif re.match(r'APT::Periodic::(Update-Package-Lists|Unattended-Upgrade)\b', line, re.I):
-            raise Unknown("Valor APT de actualización automática no interpretable")
+            raise Unknown("Cannot interpret the automatic APT update setting")
     missing = {"update-package-lists", "unattended-upgrade"} - set(values)
     if missing:
-        return "fail", "Faltan ajustes APT de actualización automática: " + ", ".join(sorted(missing))
-    return ("pass" if all(value > 0 for value in values.values()) else "fail", f"Configuración APT: {values}")
+        return "fail", "Missing automatic APT update settings: " + ", ".join(sorted(missing))
+    return ("pass" if all(value > 0 for value in values.values()) else "fail", f"APT configuration: {values}")
 
 
 WALK_RULES = (
-    Rule("sys.files.unexpected_suid_sgid", "suid/sgid", "high", "medium", "Hay archivos SUID/SGID fuera de la lista base",
-         "Revise cada archivo indicado; si no requiere privilegios, ejecute chmod u-s,g-s RUTA.",
+    Rule("sys.files.unexpected_suid_sgid", "suid/sgid", "high", "medium", "SUID/SGID files are outside the baseline",
+         "Review each listed file; if it does not require privileges, run chmod u-s,g-s PATH.",
          "find /usr /opt /etc -xdev -type f -perm /6000 -print", CIS, False, "standard"),
-    Rule("sys.files.world_writable_directories", "world-writable", "high", "high", "Hay directorios escribibles por todos sin sticky bit",
-         "Para cada directorio compartido indicado ejecute chmod +t RUTA; si no debe ser público, ejecute chmod o-w RUTA.",
+    Rule("sys.files.world_writable_directories", "world-writable", "high", "high", "World-writable directories lack the sticky bit",
+         "For each listed shared directory run chmod +t PATH; if it should not be public, run chmod o-w PATH.",
          "find /usr /opt /etc -xdev -type d -perm -0002 ! -perm -1000 -print", CIS, False, "standard"),
 )
 
@@ -848,9 +848,9 @@ def walk_result(ctx, index):
     suid, directories, count, incomplete = ctx.walk
     affected = (suid, directories)[index]
     status = "fail" if affected else ("unknown" if incomplete else "pass")
-    evidence = f"Entradas revisadas: {count}; rutas: " + (", ".join(affected) if affected else "ninguna")
+    evidence = f"Entries inspected: {count}; paths: " + (", ".join(affected) if affected else "none")
     if incomplete:
-        evidence += "; recorrido incompleto: " + "; ".join(incomplete)
+        evidence += "; incomplete traversal: " + "; ".join(incomplete)
     return status, evidence
 
 
