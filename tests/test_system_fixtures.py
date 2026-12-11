@@ -40,15 +40,14 @@ class FakeRunner:
 
 def test_fake_root_and_injected_commands_are_used(fixture_root):
     runner = FakeRunner()
-    results = SystemSecurityInspector(timeout=3, root=fixture_root, runner=runner).scan("localhost")
+    results = SystemSecurityInspector(timeout=3, root=fixture_root, runner=runner, privileged=True).scan("localhost")
     checks = {(result.check_id, result.subject): result for result in results}
     passwd = checks[("sys.unsafe_permissions", "/etc/passwd")]
     shadow = checks[("sys.unsafe_permissions", "/etc/shadow")]
     assert passwd.status == "fail" and passwd.finding.evidence == "Mode: 0666"
     assert shadow.status == "pass" and shadow.detail == "Mode: 0600"
-    assert checks[("sys.services_inventoried", "systemd")].detail.startswith("Running services: 2")
     assert checks[("sys.package_updates", "apt")].status == "fail"
-    assert [args[0][0] for args in runner.calls] == ["systemctl", "apt"]
+    assert [args[0][0] for args in runner.calls] == ["apt"]
     assert all(timeout == 3 for _, timeout in runner.calls)
 
 
@@ -57,12 +56,12 @@ def test_missing_fixture_file_and_disabled_commands_are_unknown(monkeypatch, fix
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("Host command must not execute"))
     monkeypatch.setattr("cybermirror.modules.system_inspector.scanner.shutil.which",
                         lambda *args: pytest.fail("Host PATH must not be inspected"))
-    results = SystemSecurityInspector(root=fixture_root).scan("localhost")
-    checks = {item.subject: item for item in results}
-    assert checks["/etc/passwd"].status == "fail"
-    assert checks["/etc/shadow"].status == "unknown"
-    assert checks["systemd"].status == checks["apt"].status == "unknown"
-    assert "disabled" in checks["apt"].detail.lower()
+    results = SystemSecurityInspector(root=fixture_root, privileged=True).scan("localhost")
+    checks = {(item.check_id, item.subject): item for item in results}
+    assert checks[("sys.unsafe_permissions", "/etc/passwd")].status == "fail"
+    assert checks[("sys.unsafe_permissions", "/etc/shadow")].status == "unknown"
+    assert checks[("sys.package_updates", "apt")].status == "unknown"
+    assert "disabled" in checks[("sys.package_updates", "apt")].detail.lower()
 
 
 def test_fixture_refuses_symlink_to_host_path(tmp_path, fixture_root):
@@ -79,14 +78,14 @@ def test_fixture_refuses_symlink_to_host_path(tmp_path, fixture_root):
 def test_injected_timeout_and_missing_command_are_unknown(fixture_root):
     class Runner(FakeRunner):
         def which(self, name):
-            return "systemctl" if name == "systemctl" else None
+            return "apt" if name == "apt" else None
 
         def run(self, args, *, timeout):
             raise subprocess.TimeoutExpired(args, timeout)
 
     checks = {item.subject: item for item in SystemSecurityInspector(root=fixture_root, runner=Runner()).scan("localhost")}
-    assert checks["systemd"].status == "unknown" and "TimeoutExpired" in checks["systemd"].detail
-    assert checks["apt"].status == "unknown" and "not found" in checks["apt"].detail
+    assert checks["apt"].status == "unknown" and "TimeoutExpired" in checks["apt"].detail
+    assert checks["auditd"].status == "unknown"
 
 
 def test_cli_root_uses_fixture_and_never_saves_host_history(monkeypatch, tmp_path, fixture_root):
@@ -108,13 +107,13 @@ def test_cli_rejects_invalid_test_roots(root):
 
 def test_missing_file_is_unknown_without_module_error(fixture_root):
     (fixture_root / "etc" / "shadow").unlink()
-    inspector = SystemSecurityInspector(root=fixture_root, runner=FakeRunner())
+    inspector = SystemSecurityInspector(root=fixture_root, runner=FakeRunner(), privileged=True)
     engine = AuditEngine()
     engine.register(inspector)
     audit = engine.run(f"test-root:{inspector.root}")
-    checks = {item.subject: item for item in audit.check_results}
-    assert checks["/etc/shadow"].status == "unknown" and "FileNotFoundError" in checks["/etc/shadow"].detail
-    assert checks["/etc/passwd"].status == "fail" and checks["systemd"].status == "pass"
+    checks = {(item.check_id, item.subject): item for item in audit.check_results}
+    assert checks[("sys.unsafe_permissions", "/etc/shadow")].status == "unknown" and "FileNotFoundError" in checks[("sys.unsafe_permissions", "/etc/shadow")].detail
+    assert checks[("sys.unsafe_permissions", "/etc/passwd")].status == "fail" and checks[("sys.package_updates", "apt")].status == "fail"
     assert audit.module_runs[0].status == "ok" and audit.errors == []
 
 

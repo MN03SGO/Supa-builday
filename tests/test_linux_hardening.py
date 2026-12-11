@@ -1,0 +1,400 @@
+"""All Linux rules run on synthetic files and an injected command runner."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from cybermirror.modules.system_inspector.hardening import SYSCTL_KEYS, all_rules
+from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
+
+
+class Runner:
+    def __init__(self):
+        self.disabled = set()
+        self.ssh = {
+            "permitrootlogin": "no", "passwordauthentication": "no", "permitemptypasswords": "no",
+            "x11forwarding": "no", "maxauthtries": "4", "ciphers": "chacha20-poly1305@openssh.com",
+            "macs": "hmac-sha2-256", "kexalgorithms": "curve25519-sha256",
+        }
+        self.sysctl = {key: str(value) for key, (value, _) in SYSCTL_KEYS.items()}
+        self.ss = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+        self.ufw = "Status: active\nDefault: deny (incoming), allow (outgoing)\n"
+        self.mac = "Enforcing\n"
+        self.audit = "enabled 1\npid 1234\n"
+        self.updates = 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
+        self.apt = "Listing...\n"
+        self.calls = []
+
+    def which(self, name):
+        available = {"sshd", "sysctl", "ss", "ufw", "nft", "iptables", "aa-status", "getenforce", "auditctl", "apt-config", "apt"}
+        return name if name in available and name not in self.disabled else None
+
+    def run(self, args, *, timeout):
+        self.calls.append((args, timeout))
+        if args[0] == "sshd":
+            value = "\n".join(f"{key} {val}" for key, val in self.ssh.items())
+        elif args[0] == "sysctl":
+            value = self.sysctl[args[-1]]
+        elif args[0] == "ss":
+            value = self.ss
+        elif args[0] == "ufw":
+            value = self.ufw
+        elif args[0] == "iptables":
+            value = "-P INPUT ACCEPT\n"
+        elif args[0] == "getenforce":
+            value = self.mac
+        elif args[0] == "auditctl":
+            value = self.audit
+        elif args[0] == "apt-config":
+            value = self.updates
+        elif args[0] == "apt":
+            value = self.apt
+        else:
+            value = ""
+        return subprocess.CompletedProcess(args, 0, value, "")
+
+
+def put(root, path, content, mode=0o644):
+    item = root / path.lstrip("/")
+    item.parent.mkdir(parents=True, exist_ok=True)
+    item.write_text(content)
+    item.chmod(mode)
+    return item
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    put(root, "/etc/passwd", "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:svc:/var/empty:/usr/sbin/nologin\n")
+    put(root, "/etc/shadow", "root:!:1:0:99999:7:::\ndaemon:*:1:0:99999:7:::\n", 0o640)
+    put(root, "/etc/ssh/sshd_config", "PermitRootLogin no\nPasswordAuthentication no\n")
+    (root / "etc/ssh").chmod(0o755)
+    put(root, "/etc/ssh/ssh_host_rsa_key", "fixture", 0o600)
+    put(root, "/etc/sudoers", "root ALL=(ALL:ALL) ALL\n", 0o440)
+    (root / "etc/sudoers.d").mkdir()
+    put(root, "/etc/crontab", "* * * * * root true\n")
+    put(root, "/proc/mounts", "/dev/sda / ext4 rw,nodev,nosuid,noexec 0 0\n")
+    put(root, "/usr/bin/normal", "fixture", 0o755)
+    (root / "home").mkdir()
+    (root / "tmp").mkdir()
+    original = Path.stat
+
+    def fixture_owner(path, *args, **kwargs):
+        result = original(path, *args, **kwargs)
+        if path == root / "etc/ssh" or path == root / "etc/ssh/ssh_host_rsa_key" or path == root / "etc/crontab":
+            fields = list(result)
+            fields[4] = 0
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", fixture_owner)
+    return root, Runner()
+
+
+RULE_CASES = [(rule.check_id, rule.subject) for rule in all_rules("deep")]
+RULE_CASES += [("sys.unsafe_permissions", "/etc/passwd"), ("sys.unsafe_permissions", "/etc/shadow"),
+               ("sys.package_updates", "apt")]
+
+
+@pytest.mark.parametrize("check_id,subject", RULE_CASES)
+@pytest.mark.parametrize("state", ["pass", "fail", "unknown"])
+def test_each_check_pass_fail_and_unknown(lab, check_id, subject, state):
+    root, runner = lab
+    privileged = True
+    max_entries = 100000
+    if state == "unknown":
+        rule = next((item for item in all_rules("deep") if item.check_id == check_id), None)
+        if (rule and rule.privileged) or subject == "/etc/shadow":
+            privileged = False
+        elif check_id == "sys.ssh.directory_permissions":
+            shutil.rmtree(root / "etc/ssh")
+        elif check_id.startswith("sys.accounts.") or check_id == "sys.unsafe_permissions":
+            (root / "etc/passwd").unlink()
+        elif check_id.startswith("sys.kernel.") and check_id not in ("sys.kernel.mac_enforcement", "sys.kernel.auditd"):
+            runner.disabled.add("sysctl")
+        elif check_id.startswith("sys.mount."):
+            (root / "proc/mounts").unlink()
+        elif check_id == "sys.kernel.mac_enforcement":
+            runner.disabled.update(("aa-status", "getenforce"))
+        elif check_id == "sys.system.automatic_updates":
+            runner.disabled.add("apt-config")
+        elif check_id == "sys.package_updates":
+            runner.disabled.add("apt")
+        else:
+            raise AssertionError(check_id)
+    elif state == "fail":
+        ssh = {
+            "sys.ssh.permit_root_login": ("permitrootlogin", "yes"),
+            "sys.ssh.password_authentication": ("passwordauthentication", "yes"),
+            "sys.ssh.empty_passwords": ("permitemptypasswords", "yes"),
+            "sys.ssh.x11_forwarding": ("x11forwarding", "yes"),
+            "sys.ssh.max_auth_tries": ("maxauthtries", "8"),
+            "sys.ssh.weak_algorithms": ("ciphers", "aes128-cbc"),
+        }
+        if check_id in ssh:
+            key, value = ssh[check_id]
+            runner.ssh[key] = value
+        elif check_id == "sys.ssh.directory_permissions":
+            (root / "etc/ssh").chmod(0o777)
+        elif check_id == "sys.ssh.host_key_permissions":
+            (root / "etc/ssh/ssh_host_rsa_key").chmod(0o644)
+        elif check_id == "sys.files.cron_permissions":
+            (root / "etc/crontab").chmod(0o666)
+        elif check_id == "sys.accounts.uid_zero":
+            with (root / "etc/passwd").open("a") as stream:
+                stream.write("other:x:0:0::/:/bin/bash\n")
+        elif check_id == "sys.accounts.empty_passwords":
+            with (root / "etc/shadow").open("a") as stream:
+                stream.write("other::1:0:99999:7:::\n")
+        elif check_id == "sys.accounts.service_shells":
+            with (root / "etc/passwd").open("a") as stream:
+                stream.write("service:x:23:23::/:/bin/bash\n")
+        elif check_id == "sys.accounts.sudo_nopasswd":
+            (root / "etc/sudoers").chmod(0o600)
+            (root / "etc/sudoers").write_text("user ALL=(ALL) NOPASSWD: ALL\n")
+        elif check_id == "sys.network.exposed_listeners":
+            runner.ss += 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=4,fd=3))\n'
+        elif check_id == "sys.network.firewall":
+            runner.ufw = "Status: inactive\n"
+        elif check_id.startswith("sys.kernel.") and check_id not in ("sys.kernel.mac_enforcement", "sys.kernel.auditd"):
+            rule = next(rule for rule in all_rules("deep") if rule.check_id == check_id)
+            runner.sysctl[rule.subject] = "1" if rule.subject == "fs.suid_dumpable" else "0"
+        elif check_id.startswith("sys.mount."):
+            put(root, "/proc/mounts", "/dev/sda / ext4 rw 0 0\n")
+        elif check_id == "sys.kernel.mac_enforcement":
+            runner.disabled.add("aa-status")
+            runner.mac = "Permissive\n"
+        elif check_id == "sys.kernel.auditd":
+            runner.audit = "enabled 0\n"
+        elif check_id == "sys.system.automatic_updates":
+            runner.updates = 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "0";\n'
+        elif check_id == "sys.files.unexpected_suid_sgid":
+            put(root, "/usr/bin/unexpected", "fixture", 0o4755)
+        elif check_id == "sys.files.world_writable_directories":
+            bad = root / "home/open"
+            bad.mkdir()
+            bad.chmod(0o777)
+        elif check_id == "sys.unsafe_permissions":
+            (root / subject.lstrip("/")).chmod(0o666 if subject == "/etc/passwd" else 0o607)
+        elif check_id == "sys.package_updates":
+            runner.apt = "Listing...\npackage/stable 1.0 amd64 [upgradable]\n"
+        else:
+            raise AssertionError(check_id)
+    inspector = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=privileged,
+                                        max_entries=max_entries, max_seconds=10)
+    results = inspector.scan("localhost")
+    item = next(result for result in results if result.check_id == check_id and result.subject == subject)
+    assert item.status == state, (check_id, state, item.detail)
+    assert item.evidence and item.remediation and item.verify and item.references
+    assert item.confidence in ("high", "medium", "low")
+    assert item.severity.value in ("informational", "low", "medium", "high", "critical")
+    assert all(timeout > 0 for _, timeout in runner.calls)
+
+
+def test_profiles_only_run_requested_checks(lab):
+    root, runner = lab
+    basic = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    ids = {item.check_id for item in basic}
+    assert "sys.ssh.permit_root_login" in ids and "sys.accounts.uid_zero" in ids
+    assert "sys.kernel.kernel_randomize_va_space" in ids
+    assert "sys.network.firewall" not in ids and "sys.files.unexpected_suid_sgid" not in ids
+    standard = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    ids = {item.check_id for item in standard}
+    assert "sys.network.firewall" in ids and "sys.mount.tmp" in ids
+    assert "sys.files.unexpected_suid_sgid" not in ids
+    deep = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True).scan("localhost")
+    assert "sys.files.unexpected_suid_sgid" in {item.check_id for item in deep}
+
+
+def test_no_privileges_skip_privileged_commands(lab):
+    root, runner = lab
+    results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
+    privileged = {rule.check_id for rule in all_rules("deep") if rule.privileged}
+    assert all(item.status == "unknown" and "root" in item.detail.lower() for item in results if item.check_id in privileged)
+    assert not {args[0] for args, _ in runner.calls}.intersection({"sshd", "ss", "nft", "ufw", "iptables", "auditctl"})
+    shadow = next(item for item in results if item.check_id == "sys.unsafe_permissions" and item.subject == "/etc/shadow")
+    assert shadow.status == "unknown" and "root" in shadow.detail.lower()
+
+
+def test_sshd_fallback_parses_includes_with_medium_confidence(lab):
+    root, runner = lab
+    runner.disabled.add("sshd")
+    put(root, "/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\n")
+    put(root, "/etc/ssh/sshd_config.d/10-test.conf", 'PermitRootLogin="no" # comentario\nPasswordAuthentication =no\n')
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.ssh.permit_root_login")
+    assert item.status == "pass" and item.confidence == "medium"
+    conditional = put(root, "/etc/ssh/sshd_config.d/20-match.conf", "Match User test\nPermitRootLogin yes\n")
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.ssh.permit_root_login")
+    assert item.status == "unknown"
+    conditional.unlink()
+
+
+def test_walk_limits_allowlist_and_symlinks(lab, tmp_path):
+    root, runner = lab
+    put(root, "/usr/bin/custom", "fixture", 0o4755)
+    (root / "usr/bin/outside").symlink_to(tmp_path / "outside")
+    allowlist = tmp_path / "allowed.txt"
+    allowlist.write_text("/usr/bin/custom\n")
+    inspector = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
+                                        suid_allowlist=allowlist)
+    items = {item.check_id: item for item in inspector.scan("localhost")}
+    assert items["sys.files.unexpected_suid_sgid"].status == "pass"
+    limited = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
+                                      max_entries=1).scan("localhost")
+    assert all(item.status == "unknown" and "Límite" in item.detail for item in limited
+               if item.check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"))
+    missing = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
+                                      suid_allowlist=tmp_path / "missing").scan("localhost")
+    assert next(item for item in missing if item.check_id == "sys.files.unexpected_suid_sgid").status == "unknown"
+
+
+def test_walk_excludes_network_mounts(lab):
+    root, runner = lab
+    put(root, "/home/network/unexpected", "fixture", 0o4755)
+    put(root, "/proc/mounts", "/dev/sda / ext4 rw,nodev,nosuid,noexec 0 0\nserver:/x /home/network nfs rw 0 0\n")
+    results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True).scan("localhost")
+    assert next(item for item in results if item.check_id == "sys.files.unexpected_suid_sgid").status == "pass"
+
+
+def test_scan_metadata_is_persisted(lab, tmp_path):
+    from cybermirror.core.engine import AuditEngine
+    from cybermirror.core.storage import connect, save_run
+
+    root, runner = lab
+    inspector = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True)
+    engine = AuditEngine()
+    engine.register(inspector)
+    result = engine.run(f"test-root:{inspector.root}")
+    dbpath = tmp_path / "checks.db"
+    run_id = save_run(result, dbpath)
+    db = connect(dbpath)
+    try:
+        import json
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        row = db.execute("SELECT metadata FROM check_results WHERE run_id=? AND check_id=?", (run_id, "sys.ssh.permit_root_login")).fetchone()
+        metadata = json.loads(row[0])
+        assert metadata["severity"] == "high" and metadata["confidence"] == "high"
+        assert metadata["evidence"] and metadata["remediation"] and metadata["verify"] and metadata["references"]
+        for row in db.execute("SELECT metadata FROM check_results WHERE run_id=?", (run_id,)):
+            metadata = json.loads(row[0])
+            assert metadata["severity"] and metadata["confidence"] and metadata["evidence"]
+            assert metadata["remediation"] and metadata["verify"] and metadata["references"]
+    finally:
+        db.close()
+
+
+def test_walk_does_not_cross_devices(lab, monkeypatch):
+    root, runner = lab
+    put(root, "/home/other-device/unexpected", "fixture", 0o4755)
+    previous_stat = Path.stat
+
+    def other_device(path, *args, **kwargs):
+        info = previous_stat(path, *args, **kwargs)
+        if path == root / "home/other-device":
+            fields = list(info)
+            fields[2] = info.st_dev + 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(Path, "stat", other_device)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True).scan("localhost")
+    assert next(item for item in results if item.check_id == "sys.files.unexpected_suid_sgid").status == "pass"
+
+
+def test_walk_timeout_marks_both_checks_unknown(lab):
+    root, runner = lab
+    results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
+                                      max_seconds=1e-12).scan("localhost")
+    statuses = [item.status for item in results if item.check_id in
+                ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories")]
+    assert statuses == ["unknown", "unknown"]
+
+
+def test_firewall_checks_nft_when_ufw_is_inactive(lab):
+    root, runner = lab
+    runner.ufw = "Status: inactive\n"
+    base_which, base_run = runner.which, runner.run
+    runner.which = lambda name: "nft" if name == "nft" else base_which(name)
+    runner.run = lambda args, *, timeout: (subprocess.CompletedProcess(args, 0, "chain input { type filter hook input priority 0; policy drop; }", "")
+                                          if args[0] == "nft" else base_run(args, timeout=timeout))
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    assert next(item for item in results if item.check_id == "sys.network.firewall").status == "pass"
+
+
+def test_ss_without_process_details_is_unknown(lab):
+    root, runner = lab
+    runner.ss += "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.network.exposed_listeners")
+    assert item.status == "unknown" and "Proceso no disponible" in item.detail
+
+
+def test_unknown_apparmor_does_not_claim_selinux_disabled_means_no_mac(lab):
+    root, runner = lab
+    runner.mac = "Disabled\n"
+    # The fake aa-status output is intentionally unreadable.
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.kernel.mac_enforcement")
+    assert item.status == "unknown" and "AppArmor" in item.detail
+
+
+def test_sshd_fallback_does_not_follow_fixture_include_symlink(lab, tmp_path):
+    root, runner = lab
+    runner.disabled.add("sshd")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "10.conf").write_text("PermitRootLogin no\n")
+    (root / "etc/ssh/sshd_config.d").symlink_to(outside, target_is_directory=True)
+    put(root, "/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\n")
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.ssh.permit_root_login")
+    assert item.status == "unknown" and item.confidence == "medium"
+
+
+def test_sshd_fallback_relative_algorithms_are_unknown(lab):
+    root, runner = lab
+    runner.disabled.add("sshd")
+    put(root, "/etc/ssh/sshd_config", "Ciphers -aes128-cbc\nMACs hmac-sha2-256\nKexAlgorithms curve25519-sha256\n")
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.ssh.weak_algorithms")
+    assert item.status == "unknown" and item.confidence == "medium"
+
+
+def test_profile_cli_uses_standard_by_default(lab):
+    import json
+    from typer.testing import CliRunner
+    from cybermirror.cli.main import app
+
+    root, _runner = lab
+    cli = CliRunner()
+    standard = cli.invoke(app, ["system", "--root", str(root), "--format", "json", "--quiet"])
+    assert standard.exit_code == 0, standard.output
+    ids = {item["check_id"] for item in json.loads(standard.stdout)["check_results"]}
+    assert "sys.network.firewall" in ids and "sys.files.unexpected_suid_sgid" not in ids
+    basic = cli.invoke(app, ["system", "--root", str(root), "--profile", "basic", "--format", "json", "--quiet"])
+    assert "sys.network.firewall" not in {item["check_id"] for item in json.loads(basic.stdout)["check_results"]}
+    assert cli.invoke(app, ["system", "--profile", "unsupported"]).exit_code == 2
+
+
+def test_auditd_requires_a_registered_daemon(lab):
+    root, runner = lab
+    runner.audit = "enabled 1\npid 0\n"
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    assert next(item for item in results if item.check_id == "sys.kernel.auditd").status == "fail"
+    runner.audit = "enabled 1\n"
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    assert next(item for item in results if item.check_id == "sys.kernel.auditd").status == "unknown"
+
+
+def test_firewall_inactive_frontend_without_backends_is_unknown(lab):
+    root, runner = lab
+    runner.ufw = "Status: inactive\n"
+    runner.disabled.update(("nft", "iptables"))
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.network.firewall")
+    assert item.status == "unknown" and "backends" in item.detail

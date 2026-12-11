@@ -2,7 +2,7 @@
 
 Estas ideas no están implementadas ni tienen fechas comprometidas. Cada incorporación debe mantener el uso autorizado, la ejecución local y resultados verificables.
 
-- Ampliar las comprobaciones de hardening Linux: configuración SSH, parámetros `sysctl`, archivos SUID o escribibles por cualquiera, usuarios sin contraseña, tareas cron y firewall. Definir alcance y permisos antes de implementar cada revisión.
+- Ampliar gradualmente las comprobaciones Linux más allá de los perfiles actuales y validar sus recomendaciones con distintas distribuciones.
 - Añadir un importador de resultados XML de `nmap -oX`.
 - Añadir un importador de resultados JSONL de Nuclei.
 - Explorar plugins de estilo Git, llamados `cybermirror-<nombre>` y disponibles en `PATH`, con un protocolo explícito y validación de resultados.

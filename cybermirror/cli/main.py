@@ -36,6 +36,12 @@ class DiffFormat(str, Enum):
     JSON = "json"
 
 
+class SystemProfile(str, Enum):
+    BASIC = "basic"
+    STANDARD = "standard"
+    DEEP = "deep"
+
+
 class DiffFailOn(str, Enum):
     NEW = "new"
     ANY = "any"
@@ -184,6 +190,8 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
            scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file; local host and loopback targets are exempt."),
            root: Optional[Path] = typer.Option(None, "--root", help="Test fixture root; host commands and history saving are disabled."),
+           profile: SystemProfile = typer.Option(SystemProfile.STANDARD, "--profile", help="Linux check profile."),
+           suid_allowlist: Optional[Path] = typer.Option(None, "--suid-allowlist", help="File of allowed SUID/SGID paths for deep scans."),
            db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
            no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
            label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -201,7 +209,7 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
         if not quiet:
             typer.echo("Test root: host commands and history saving are disabled.", err=True)
     try:
-        inspector = SystemSecurityInspector(root=root)
+        inspector = SystemSecurityInspector(root=root, profile=profile.value, suid_allowlist=suid_allowlist)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--root") from exc
     target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()

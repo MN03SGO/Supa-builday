@@ -28,6 +28,7 @@ BUILTIN_MODULES = (
         description="Read-only checks on the local Linux system.",
         target="Local Linux system",
         command="cybermirror system",
-        checks=("Basic file permissions", "Running systemd service count", "APT updates from local indexes"),
+        checks=("SSH and account settings", "Linux sysctl hardening", "Listening services and firewall",
+                "Mount options and audit services", "Bounded SUID/SGID and writable-directory checks"),
     ),
 )

@@ -68,7 +68,10 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
 
         def checks(run_id):
             rows = db.execute("SELECT * FROM check_results WHERE run_id = ?", (run_id,)).fetchall()
-            return {row["fingerprint"]: dict(row) for row in rows}
+            results = {row["fingerprint"]: dict(row) for row in rows}
+            for item in results.values():
+                item["metadata"] = json.loads(item["metadata"])
+            return results
 
         first, second = findings(a["id"]), findings(b["id"])
         first_checks, second_checks = checks(a["id"]), checks(b["id"])

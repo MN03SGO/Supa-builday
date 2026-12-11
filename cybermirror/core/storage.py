@@ -113,9 +113,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                     migrate_checks(db)
                     db.execute("PRAGMA user_version = 2")
                 elif current_version != 2:
-                    if current_version != 3:
+                    if current_version not in (3, 4):
                         raise ValueError(f"Unsupported database version: {current_version}")
-                version = current_version if current_version == 3 else 2
+                version = current_version if current_version in (3, 4) else 2
         if version == 2:
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -123,9 +123,19 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                 if current_version == 2:
                     db.execute("ALTER TABLE runs ADD COLUMN test_root TEXT")
                     db.execute("PRAGMA user_version = 3")
-                elif current_version != 3:
+                elif current_version not in (3, 4):
                     raise ValueError(f"Unsupported database version: {current_version}")
-        elif version != 3:
+                version = current_version if current_version == 4 else 3
+        if version == 3:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                current_version = db.execute("PRAGMA user_version").fetchone()[0]
+                if current_version == 3:
+                    db.execute("ALTER TABLE check_results ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
+                    db.execute("PRAGMA user_version = 4")
+                elif current_version != 4:
+                    raise ValueError(f"Unsupported database version: {current_version}")
+        elif version != 4:
             raise ValueError(f"Unsupported database version: {version}")
         db.row_factory = sqlite3.Row
         return db
@@ -170,7 +180,8 @@ def save_run(result: AuditResult, path: Path | None = None, label: str | None = 
                     present.add((checked.module, checked.check_id, checked.subject))
             for item in findings:
                 data = json.dumps({"description": item.description, "evidence": item.evidence,
-                                   "remediation": item.remediation}, ensure_ascii=False)
+                                   "remediation": item.remediation, "confidence": item.confidence,
+                                   "verify": item.verify, "references": item.references}, ensure_ascii=False)
                 db.execute("""INSERT INTO findings(run_id, fingerprint, module, check_id, subject, severity,
                                title, data, schema_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                            (run_id, fingerprint(item), item.module, item.check_id, item.subject,
@@ -184,8 +195,12 @@ def save_run(result: AuditResult, path: Path | None = None, label: str | None = 
                                               status="fail", finding=item))
             for item in checks:
                 fp = check_fingerprint(item.module, item.check_id, result.target, item.subject)
-                db.execute("INSERT INTO check_results VALUES (?, ?, ?, ?, ?, ?, ?)",
-                           (run_id, fp, item.module, item.check_id, item.subject, item.status, item.detail))
+                metadata = json.dumps({"severity": item.severity.value, "confidence": item.confidence,
+                                       "evidence": item.evidence, "remediation": item.remediation,
+                                       "verify": item.verify, "references": item.references}, ensure_ascii=False)
+                db.execute("""INSERT INTO check_results(run_id, fingerprint, module, check_id, subject, status, detail, metadata)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                           (run_id, fp, item.module, item.check_id, item.subject, item.status, item.detail, metadata))
         return run_id
     finally:
         db.close()
