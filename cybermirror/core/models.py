@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from enum import Enum
 from hashlib import sha256
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -49,6 +50,12 @@ class ModuleError(BaseModel):
     message: str
 
 
+class ModuleRun(BaseModel):
+    module: str
+    status: Literal["ok", "error", "skipped"]
+    error: str | None = None
+
+
 class AuditResult(BaseModel):
     schema_version: int = Field(default=1, ge=1, le=1)
     target: str = Field(min_length=1)
@@ -56,6 +63,7 @@ class AuditResult(BaseModel):
     completed_at: datetime = Field(default_factory=utc_now)
     findings: list[Finding] = Field(default_factory=list)
     errors: list[ModuleError] = Field(default_factory=list)
+    module_runs: list[ModuleRun] = Field(default_factory=list)
 
 
 def normalize_target(target: str) -> str:

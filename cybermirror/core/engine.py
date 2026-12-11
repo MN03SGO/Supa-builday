@@ -2,7 +2,7 @@
 from collections.abc import Iterable
 from typing import Any, Protocol
 
-from .models import AuditResult, Finding, ModuleError, utc_now
+from .models import AuditResult, Finding, ModuleError, ModuleRun, utc_now
 
 
 class AuditModule(Protocol):
@@ -30,6 +30,8 @@ class AuditEngine:
             raise ValueError(f"Unknown modules: {', '.join(sorted(unknown))}")
         result = AuditResult(target=target)
         for name in selected:
+            before_errors = len(result.errors)
+            before_findings = len(result.findings)
             try:
                 for item in self._modules[name].scan(target):
                     try:
@@ -41,5 +43,12 @@ class AuditEngine:
                         result.errors.append(ModuleError(module=name, message=f"Invalid finding: {exc}"))
             except Exception as exc:
                 result.errors.append(ModuleError(module=name, message=f"Module failed: {type(exc).__name__}: {exc}"))
+            errors = result.errors[before_errors:]
+            # Incomplete checks cannot safely prove that earlier findings disappeared.
+            incomplete = any(f.check_id.endswith("_unavailable") or f.check_id == "web.http_failed"
+                             for f in result.findings[before_findings:])
+            status = "error" if errors or incomplete else "ok"
+            message = "; ".join(e.message for e in errors) if errors else ("One or more checks were unavailable" if incomplete else None)
+            result.module_runs.append(ModuleRun(module=name, status=status, error=message))
         result.completed_at = utc_now()
         return result

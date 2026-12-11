@@ -3,6 +3,7 @@ from dataclasses import asdict
 from enum import Enum
 import json
 from pathlib import Path
+import sqlite3
 from typing import Optional
 
 import typer
@@ -11,6 +12,7 @@ from pydantic import ValidationError
 from cybermirror import __version__
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity
+from cybermirror.core.storage import save_run
 from cybermirror.modules.catalog import BUILTIN_MODULES
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
@@ -104,9 +106,22 @@ def display_and_export(result: AuditResult, output: Optional[Path],
     check_exit_status(result, fail_on)
 
 
+def save_if_requested(result: AuditResult, db: Optional[Path], no_save: bool, label: Optional[str]) -> None:
+    if not no_save:
+        try:
+            run_id = save_run(result, db, label)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            typer.echo(f"Could not save audit: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        typer.echo(f"Saved run: {run_id}", err=True)
+
+
 @app.command()
 def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
          output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
+         db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
+         no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
+         label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
          fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
     """Inspect a single authorized web URL."""
     try:
@@ -115,16 +130,23 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
         raise typer.BadParameter(str(exc), param_hint="URL") from exc
     engine = AuditEngine()
     engine.register(WebSecurityInspector())
-    display_and_export(engine.run(target), output, fail_on)
+    result = engine.run(target)
+    save_if_requested(result, db, no_save, label)
+    display_and_export(result, output, fail_on)
 
 
 @app.command()
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
+           db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
+           no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
+           label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
            fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
     """Inspect security settings on this Linux machine."""
     engine = AuditEngine()
     engine.register(SystemSecurityInspector())
-    display_and_export(engine.run("localhost"), output, fail_on)
+    result = engine.run("localhost")
+    save_if_requested(result, db, no_save, label)
+    display_and_export(result, output, fail_on)
 
 
 def load_report(path: Path) -> AuditResult:
