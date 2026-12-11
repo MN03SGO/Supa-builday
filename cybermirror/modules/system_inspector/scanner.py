@@ -55,7 +55,8 @@ class SystemSecurityInspector:
                  runner: CommandRunner | None = None, profile: str = "standard",
                  privileged: bool | None = None, suid_allowlist: Path | None = None,
                  max_entries: int = 250000, max_seconds: float = 15.0,
-                 service_allowlist: Path | None = None, exclude_paths: tuple[Path, ...] = ()) -> None:
+                 service_allowlist: Path | None = None, exclude_paths: tuple[Path, ...] = (),
+                 listener_allowlist: Path | None = None) -> None:
         from cybermirror.core.config import SystemSettings
         self.timeout = SystemSettings(timeout_seconds=timeout).timeout_seconds
         self.root = None
@@ -74,6 +75,7 @@ class SystemSecurityInspector:
         self.privileged = os.geteuid() == 0 if privileged is None else privileged
         self.suid_allowlist = suid_allowlist
         self.service_allowlist = service_allowlist
+        self.listener_allowlist = listener_allowlist
         if max_entries < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:
             raise ValueError("Traversal limits must be positive and finite")
         self.max_entries = max_entries
@@ -158,5 +160,6 @@ class SystemSecurityInspector:
             detail = "Commands disabled for test root" if isinstance(self.runner, FixtureCommandRunner) else "apt not found"
             results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=detail, remediation="Ejecute sudo apt update && sudo apt upgrade tras revisar los cambios.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=detail))
         results.extend(run_checks(self, target, self.profile, self.privileged, self.suid_allowlist,
-                                  self.max_entries, self.max_seconds, self.service_allowlist, self.exclude_paths))
+                                  self.max_entries, self.max_seconds, self.service_allowlist, self.exclude_paths,
+                                  self.listener_allowlist))
         return results

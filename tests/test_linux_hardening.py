@@ -732,3 +732,81 @@ def test_automatic_updates_missing_invalid_and_present_settings(lab):
     assert result.status == "fail" and "unattended-upgrade" in result.evidence
     runner.updates = 'APT::Periodic::Update-Package-Lists "invalido";\n'
     assert check().status == "unknown"
+
+
+def test_listener_severity_and_readable_evidence(lab):
+    root, runner = lab
+    runner.ss += ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("nginx",pid=8,fd=1))\n'
+                  'LISTEN 0 128 [::]:5432 [::]:* users:(("postgres",pid=9,fd=2))\n')
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.network.exposed_listeners")
+    assert item.status == "fail" and item.severity.value == "medium"
+    assert "0.0.0.0:8080 nginx" in item.evidence and "[::]:5432 postgres" in item.evidence
+    assert "LISTEN" not in item.evidence and "pid=" not in item.evidence
+    runner.ss = 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("nginx",pid=8,fd=1))\n'
+    item = next(item for item in SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+                if item.check_id == "sys.network.exposed_listeners")
+    assert item.status == "fail" and item.severity.value == "low"
+
+
+@pytest.mark.parametrize("port", [22, 23, 3389, 5432, 3306, 6379, 27017, 5901])
+def test_sensitive_listener_ports_are_medium_without_process(lab, port):
+    root, runner = lab
+    runner.ss += f"LISTEN 0 128 0.0.0.0:{port} 0.0.0.0:*\n"
+    item = next(item for item in SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+                if item.check_id == "sys.network.exposed_listeners")
+    assert item.status == "fail" and item.severity.value == "medium"
+    assert f"0.0.0.0:{port} proceso no disponible" in item.evidence and item.confidence == "medium"
+    assert [args for args, _ in runner.calls if args[0] == "ss"] == [["ss", "-tln"], ["ss", "-tlnp"]]
+
+
+def test_listener_allowlist_ports_processes_and_invalid_file(lab, tmp_path):
+    root, runner = lab
+    runner.ss += ('LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=8,fd=1))\n'
+                  'LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("nginx",pid=9,fd=2))\n')
+    allowlist = tmp_path / "listeners.txt"
+    allowlist.write_text("port:22\nprocess:nginx\n")
+    def item():
+        results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
+                                          listener_allowlist=allowlist).scan("localhost")
+        return next(check for check in results if check.check_id == "sys.network.exposed_listeners")
+    assert item().status == "pass"
+    allowlist.write_text("port:22\n")
+    result = item()
+    assert result.status == "fail" and result.severity.value == "low" and "nginx" in result.evidence
+    allowlist.write_text("port:99999\n")
+    assert item().status == "unknown" and "línea 1" in item().evidence
+    allowlist.unlink()
+    assert item().status == "unknown" and "lista de escuchas" in item().evidence
+
+
+def test_process_allowlist_never_hides_unidentified_listener(lab, tmp_path):
+    root, runner = lab
+    runner.ss += "LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n"
+    path = tmp_path / "listeners.txt"
+    path.write_text("process:nginx\n")
+    item = next(item for item in SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
+                                                          listener_allowlist=path).scan("localhost")
+                if item.check_id == "sys.network.exposed_listeners")
+    assert item.status == "fail" and "proceso no disponible" in item.evidence
+
+
+def test_process_allowlist_does_not_hide_partially_unknown_processes(lab, tmp_path):
+    root, runner = lab
+    header = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+    original = runner.run
+    def partial(args, *, timeout):
+        if args == ["ss", "-tln"]:
+            return subprocess.CompletedProcess(args, 0, header + "LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n", "")
+        if args == ["ss", "-tlnp"]:
+            text = header + ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("nginx",pid=9,fd=2))\n'
+                             'LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n')
+            return subprocess.CompletedProcess(args, 0, text, "")
+        return original(args, timeout=timeout)
+    runner.run = partial
+    path = tmp_path / "listeners.txt"
+    path.write_text("process:nginx\n")
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
+                                      listener_allowlist=path).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.network.exposed_listeners")
+    assert item.status == "fail" and "otros procesos no disponibles" in item.evidence
