@@ -880,3 +880,55 @@ def test_small_root_completes_when_another_reaches_its_budget(lab):
         assert item.status == "fail" and "/opt/tiny" in item.evidence
         assert "Entry limit reached for root /usr" in item.evidence
         assert "Entry limit reached for root /opt" not in item.evidence
+
+
+def test_suid_package_provenance_and_baseline(lab):
+    root, runner = lab
+    baseline = put(root, "/usr/bin/pkexec", "fixture", 0o4755)
+    owned = put(root, "/usr/bin/custom-owned", "fixture", 0o4755)
+    unowned = put(root, "/usr/bin/custom-unowned", "fixture", 0o4755)
+    metadata = put(root, "/var/lib/dpkg/info/custom-package.list", "/usr/bin/custom-owned\n")
+    def scan():
+        checks = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+        return next(item for item in checks if item.check_id == "sys.files.unexpected_suid_sgid")
+    high = scan()
+    assert high.status == "fail" and high.severity.value == "high" and high.confidence == "high"
+    assert "/usr/bin/custom-unowned (no owning package)" in high.evidence
+    assert "/usr/bin/custom-owned (package: custom-package)" in high.evidence
+    assert "/usr/bin/pkexec" not in high.evidence
+    unowned.unlink()
+    low = scan()
+    assert low.status == "fail" and low.severity.value == "low" and low.confidence == "high"
+    assert "custom-package" in low.evidence
+    metadata.unlink()
+    unknown_origin = scan()
+    assert unknown_origin.status == "fail" and unknown_origin.severity.value == "medium" and unknown_origin.confidence == "low"
+    assert "package origin unknown" in unknown_origin.evidence
+    owned.unlink()
+    assert baseline.exists() and scan().status == "pass"
+
+
+def test_suid_package_metadata_recognizes_merged_usr_alias(lab):
+    root, runner = lab
+    (root / "bin").symlink_to("usr/bin", target_is_directory=True)
+    put(root, "/usr/bin/aliased", "fixture", 0o4755)
+    put(root, "/var/lib/dpkg/info/alias-package.list", "/bin/aliased\n")
+    checks = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    item = next(result for result in checks if result.check_id == "sys.files.unexpected_suid_sgid")
+    assert item.status == "fail" and item.severity.value == "low" and "alias-package" in item.evidence
+
+
+def test_incomplete_package_index_never_claims_unowned(lab, monkeypatch):
+    root, runner = lab
+    put(root, "/usr/bin/custom", "fixture", 0o4755)
+    blocked = put(root, "/var/lib/dpkg/info/blocked.list", "/usr/bin/custom\n")
+    original = open
+    def denied(file, *args, **kwargs):
+        if Path(file) == blocked:
+            raise PermissionError("fixture package list denied")
+        return original(file, *args, **kwargs)
+    monkeypatch.setattr("builtins.open", denied)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    item = next(check for check in results if check.check_id == "sys.files.unexpected_suid_sgid")
+    assert item.status == "fail" and item.severity.value == "medium" and item.confidence == "low"
+    assert "fixture package list denied" in item.evidence and "no owning package" not in item.evidence
