@@ -28,7 +28,7 @@ class Runner:
         self.calls = []
 
     def which(self, name):
-        available = {"sshd", "sysctl", "ss", "ufw", "nft", "iptables", "aa-status", "getenforce", "auditctl", "apt-config", "apt"}
+        available = {"sshd", "sysctl", "ss", "ufw", "nft", "iptables", "aa-status", "getenforce", "auditctl", "apt-config", "unattended-upgrade", "apt"}
         return name if name in available and name not in self.disabled else None
 
     def run(self, args, *, timeout):
@@ -482,3 +482,41 @@ def test_partial_walk_retains_findings_after_permission_failure(lab, monkeypatch
     for check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"):
         item = next(result for result in results if result.check_id == check_id)
         assert item.status == "fail" and "directorio no legible" in item.evidence
+
+
+def test_missing_audit_and_updates_are_fail_with_explanation(lab):
+    root, runner = lab
+    runner.disabled.update(("auditctl", "unattended-upgrade"))
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    items = {item.check_id: item for item in results}
+    for ident in ("sys.kernel.auditd", "sys.system.automatic_updates"):
+        assert items[ident].status == "fail" and "no está instalado" in items[ident].evidence
+
+
+def test_audit_permission_failure_stays_unknown(lab):
+    root, runner = lab
+    original = runner.run
+    def denied(args, *, timeout):
+        if args[0] == "auditctl":
+            raise PermissionError("sin capacidad de auditoría")
+        return original(args, timeout=timeout)
+    runner.run = denied
+    item = next(item for item in SystemSecurityInspector(root=root, runner=runner, privileged=True).scan("localhost")
+                if item.check_id == "sys.kernel.auditd")
+    assert item.status == "unknown" and "sin capacidad de auditoría" in item.evidence
+
+
+def test_system_command_discovery_uses_execution_path(monkeypatch):
+    from cybermirror.modules.system_inspector.scanner import LocalCommandRunner, SYSTEM_PATH
+    seen = []
+    monkeypatch.setattr(shutil, "which", lambda name, path: seen.append((name, path)) or "/usr/sbin/auditctl")
+    assert LocalCommandRunner().which("auditctl") == "/usr/sbin/auditctl"
+    assert seen == [("auditctl", SYSTEM_PATH)]
+
+
+def test_fixture_runner_does_not_infer_missing_packages(lab):
+    root, _runner = lab
+    results = SystemSecurityInspector(root=root, profile="standard", privileged=True).scan("localhost")
+    for ident in ("sys.kernel.auditd", "sys.system.automatic_updates"):
+        item = next(item for item in results if item.check_id == ident)
+        assert item.status == "unknown" and "deshabilitados" in item.evidence

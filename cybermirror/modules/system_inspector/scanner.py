@@ -12,10 +12,11 @@ from cybermirror.core.models import CheckResult, local_host_target
 from cybermirror.modules.system_inspector.hardening import all_rules, outcome, run_checks
 
 MODULE = "system_inspector"
+SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 def run_command(args: list[str], timeout: float = 8.0) -> subprocess.CompletedProcess:
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False, env={"PATH": SYSTEM_PATH, "LC_ALL": "C"})
 
 
 class CommandRunner(Protocol):
@@ -28,7 +29,7 @@ class CommandRunner(Protocol):
 
 class LocalCommandRunner:
     def which(self, name: str) -> str | None:
-        return shutil.which(name)
+        return shutil.which(name, path=SYSTEM_PATH)
 
     def run(self, args: list[str], *, timeout: float) -> subprocess.CompletedProcess:
         return run_command(args, timeout=timeout)
@@ -36,6 +37,8 @@ class LocalCommandRunner:
 
 class FixtureCommandRunner:
     """Do not execute host commands when inspecting an alternative test root."""
+
+    disabled_reason = "Los comandos están deshabilitados para la raíz de prueba"
 
     def which(self, name: str) -> str | None:
         return None
@@ -50,7 +53,7 @@ class SystemSecurityInspector:
     def __init__(self, timeout: float = 8.0, *, root: Path | None = None,
                  runner: CommandRunner | None = None, profile: str = "standard",
                  privileged: bool | None = None, suid_allowlist: Path | None = None,
-                 max_entries: int = 100000, max_seconds: float = 5.0) -> None:
+                 max_entries: int = 250000, max_seconds: float = 15.0) -> None:
         from cybermirror.core.config import SystemSettings
         self.timeout = SystemSettings(timeout_seconds=timeout).timeout_seconds
         self.root = None

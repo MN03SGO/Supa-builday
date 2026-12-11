@@ -90,7 +90,7 @@ La huella no demuestra que un problema se haya corregido: refleja únicamente la
 
 ## Formatos y uso en scripts
 
-`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`. JSON contiene el informe completo y todos los estados; los demás formatos muestran únicamente las comprobaciones `fail` como hallazgos. JSONL emite un hallazgo por línea y SARIF 2.1.0 contiene los hallazgos como resultados. El texto es el formato por defecto. Los resultados van a stdout; los errores y mensajes de progreso van a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. El texto solo usa color en una terminal y respeta `NO_COLOR`.
+`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`. JSON contiene el informe completo y todos los estados; los demás formatos muestran únicamente las comprobaciones `fail` como hallazgos e indican los resultados `unknown` y su motivo por separado. JSONL añade registros de tipo `check_unknown`; SARIF los presenta como notificaciones. El texto es el formato por defecto. Los resultados van a stdout; los errores y mensajes de progreso van a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. El texto solo usa color en una terminal y respeta `NO_COLOR`.
 
 ```bash
 cybermirror scan http://127.0.0.1:8000 --format jsonl | jq .
@@ -126,7 +126,7 @@ Los errores de ejecución tienen prioridad sobre los umbrales. Un resultado `unk
 
 Los valores sysctl se leen directamente de `/proc/sys`; los permisos de claves SSH y cron se consultan mediante metadatos. Estas comprobaciones no requieren root si las rutas son accesibles. Los puertos se consultan con `ss -tln` sin privilegios; el proceso puede no estar disponible. El recorrido de archivos también funciona sin root, pero puede quedar incompleto por permisos o límites: conserva los fallos encontrados y solo devuelve `pass` cuando termina.
 
-El recorrido `deep` inspecciona `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt`, `/home`, `/tmp` y `/var/tmp`, sin seguir enlaces simbólicos ni cruzar sistemas de archivos, y excluye montajes de red. Está limitado a 100 000 entradas y 5 segundos; si queda incompleto sin detectar infracciones, devuelve `unknown`. Otros directorios quedan fuera del alcance.
+El recorrido `deep` inspecciona `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt`, `/home`, `/tmp` y `/var/tmp`, sin seguir enlaces simbólicos ni cruzar sistemas de archivos, y excluye montajes de red. Está limitado a 250 000 entradas y 15 segundos; si queda incompleto sin detectar infracciones, devuelve `unknown` con el motivo. Otros directorios quedan fuera del alcance.
 
 La lista base predeterminada de SUID/SGID para Debian/Ubuntu contiene `/usr/bin/passwd`, `/usr/bin/su`, `/usr/bin/sudo`, `/usr/bin/mount`, `/usr/bin/umount`, `/usr/bin/chsh`, `/usr/bin/chfn`, `/usr/bin/gpasswd`, `/usr/bin/newgrp`, `/usr/lib/openssh/ssh-keysign` y `/usr/lib/dbus-1.0/dbus-daemon-launch-helper`. Para reemplazarla, pasa `--suid-allowlist ARCHIVO` con una ruta absoluta por línea y comentarios opcionales con `#`. Una lista ausente o inválida produce `unknown`; adapta la base a tu distribución.
 

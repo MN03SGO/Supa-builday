@@ -51,6 +51,9 @@ def outcome(rule, target, status, evidence, confidence=None):
 
 def evaluate(rule, target, context, function):
     if rule.privileged and not context.privileged:
+        if (rule.check_id == "sys.kernel.auditd" and not getattr(context.inspector.runner, "disabled_reason", None)
+                and not context.inspector.runner.which("auditctl")):
+            return outcome(rule, target, "fail", "auditctl no está instalado o no se encuentra en las rutas del sistema")
         return outcome(rule, target, "unknown", "Se requieren privilegios de root")
     try:
         status, evidence, *confidence = function()
@@ -60,7 +63,7 @@ def evaluate(rule, target, context, function):
 
 
 class Context:
-    def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=100000, max_seconds=5.0):
+    def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0):
         self.inspector = inspector
         self.privileged = privileged
         self.allowlist = suid_allowlist
@@ -647,6 +650,10 @@ def mac_enforcement(ctx):
 
 
 def auditd(ctx):
+    if getattr(ctx.inspector.runner, "disabled_reason", None):
+        raise Unknown(ctx.inspector.runner.disabled_reason)
+    if not ctx.inspector.runner.which("auditctl"):
+        return "fail", "auditctl no está instalado o no se encuentra en las rutas del sistema"
     text = ctx.command(["auditctl", "-s"])
     match = re.search(r"(?m)^enabled\s+([012])\s*$", text)
     if not match:
@@ -661,6 +668,10 @@ def auditd(ctx):
 
 
 def automatic_updates(ctx):
+    if getattr(ctx.inspector.runner, "disabled_reason", None):
+        raise Unknown(ctx.inspector.runner.disabled_reason)
+    if not ctx.inspector.runner.which("unattended-upgrade"):
+        return "fail", "unattended-upgrade no está instalado o no se encuentra en las rutas del sistema"
     text = ctx.command(["apt-config", "dump"])
     values = {}
     for line in text.splitlines():
@@ -699,7 +710,7 @@ def all_rules(profile):
     return [rule for rule in rules if levels[rule.profile] <= levels[profile]]
 
 
-def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=100000, max_seconds=5.0):
+def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0):
     ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds)
     results = ssh_results(ctx, target)
     results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(FILE_RULES[:2], (lambda: ssh_directory(ctx), lambda: ssh_keys(ctx))))
