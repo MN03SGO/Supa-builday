@@ -28,7 +28,7 @@ class Runner:
         self.calls = []
 
     def which(self, name):
-        available = {"sshd", "sysctl", "ss", "ufw", "nft", "iptables", "aa-status", "getenforce", "auditctl", "apt-config", "unattended-upgrade", "apt"}
+        available = {"sshd", "sysctl", "ss", "ufw", "nft", "iptables", "aa-status", "getenforce", "auditd", "auditctl", "apt-config", "unattended-upgrade", "apt"}
         return name if name in available and name not in self.disabled else None
 
     def run(self, args, *, timeout):
@@ -709,3 +709,26 @@ def test_kernel_low_severity_includes_tradeoff(lab, key, word):
     results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=False).scan("localhost")
     item = next(item for item in results if item.subject == key)
     assert item.status == "fail" and item.severity.value == "low" and word in item.remediation
+
+
+@pytest.mark.parametrize("missing", ["auditd", "auditctl"])
+@pytest.mark.parametrize("privileged", [False, True])
+def test_missing_audit_component_is_low_failure(lab, missing, privileged):
+    root, runner = lab
+    runner.disabled.add(missing)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=privileged).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.kernel.auditd")
+    assert item.status == "fail" and item.severity.value == "low" and missing in item.evidence
+
+
+def test_automatic_updates_missing_invalid_and_present_settings(lab):
+    root, runner = lab
+    def check():
+        results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+        return next(item for item in results if item.check_id == "sys.system.automatic_updates")
+    assert check().status == "pass"
+    runner.updates = 'APT::Periodic::Update-Package-Lists "1";\n'
+    result = check()
+    assert result.status == "fail" and "unattended-upgrade" in result.evidence
+    runner.updates = 'APT::Periodic::Update-Package-Lists "invalido";\n'
+    assert check().status == "unknown"

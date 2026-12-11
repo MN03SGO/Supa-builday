@@ -54,9 +54,10 @@ def outcome(rule, target, status, evidence, confidence=None, remediation=None):
 
 def evaluate(rule, target, context, function):
     if rule.privileged and not context.privileged:
-        if (rule.check_id == "sys.kernel.auditd" and not getattr(context.inspector.runner, "disabled_reason", None)
-                and not context.inspector.runner.which("auditctl")):
-            return outcome(rule, target, "fail", "auditctl no está instalado o no se encuentra en las rutas del sistema")
+        if rule.check_id == "sys.kernel.auditd" and not getattr(context.inspector.runner, "disabled_reason", None):
+            missing = [name for name in ("auditd", "auditctl") if not context.inspector.runner.which(name)]
+            if missing:
+                return outcome(rule, target, "fail", ", ".join(missing) + " no está instalado o no se encuentra en las rutas del sistema")
         return outcome(rule, target, "unknown", "Se requieren privilegios de root")
     try:
         status, evidence, *confidence = function()
@@ -692,7 +693,7 @@ SERVICE_RULES = (
     Rule("sys.kernel.mac_enforcement", "AppArmor/SELinux", "high", "medium", "No se pudo confirmar una política MAC activa",
          "Habilite AppArmor con systemctl enable --now apparmor o ejecute setenforce 1 y configure SELINUX=enforcing en /etc/selinux/config.",
          "sudo aa-status --json; getenforce", CIS, False, "standard"),
-    Rule("sys.kernel.auditd", "auditd", "medium", "high", "La auditoría del kernel no está habilitada",
+    Rule("sys.kernel.auditd", "auditd", "low", "high", "La auditoría del kernel no está habilitada",
          "Habilite el servicio con systemctl enable --now auditd y configure audit=1 en el arranque.",
          "sudo auditctl -s", CIS, True, "standard"),
     Rule("sys.system.automatic_updates", "APT", "medium", "medium", "Las actualizaciones automáticas APT no están habilitadas",
@@ -739,8 +740,9 @@ def mac_enforcement(ctx):
 def auditd(ctx):
     if getattr(ctx.inspector.runner, "disabled_reason", None):
         raise Unknown(ctx.inspector.runner.disabled_reason)
-    if not ctx.inspector.runner.which("auditctl"):
-        return "fail", "auditctl no está instalado o no se encuentra en las rutas del sistema"
+    missing = [name for name in ("auditd", "auditctl") if not ctx.inspector.runner.which(name)]
+    if missing:
+        return "fail", ", ".join(missing) + " no está instalado o no se encuentra en las rutas del sistema"
     text = ctx.command(["auditctl", "-s"])
     match = re.search(r"(?m)^enabled\s+([012])\s*$", text)
     if not match:
@@ -766,8 +768,11 @@ def automatic_updates(ctx):
         match = re.fullmatch(r'APT::Periodic::(Update-Package-Lists|Unattended-Upgrade)\s+"?(\d+)"?\s*;', line, re.I)
         if match:
             values[match.group(1).lower()] = int(match.group(2))
-    if set(values) != {"update-package-lists", "unattended-upgrade"}:
-        raise Unknown("Faltan ajustes APT de actualización automática")
+        elif re.match(r'APT::Periodic::(Update-Package-Lists|Unattended-Upgrade)\b', line, re.I):
+            raise Unknown("Valor APT de actualización automática no interpretable")
+    missing = {"update-package-lists", "unattended-upgrade"} - set(values)
+    if missing:
+        return "fail", "Faltan ajustes APT de actualización automática: " + ", ".join(sorted(missing))
     return ("pass" if all(value > 0 for value in values.values()) else "fail", f"Configuración APT: {values}")
 
 
