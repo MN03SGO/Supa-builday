@@ -1,36 +1,106 @@
-# CyberMirror — Open Source Security Toolkit
+# CyberMirror
 
-CyberMirror es una herramienta de terminal para Linux que inspecciona sistemas autorizados y genera informes locales. Complementa herramientas especializadas y no sustituye una auditoría profesional.
+CyberMirror es una herramienta de terminal para Linux que ejecuta comprobaciones de seguridad, guarda auditorías locales y ayuda a comparar sus resultados. Está dirigida a desarrolladores, administradores, equipos de seguridad y estudiantes que trabajan sobre sistemas propios o expresamente autorizados.
+
+El motor, la CLI y el historial funcionan localmente y no requieren cuentas ni servicios externos. El inspector web se conecta al objetivo indicado; inspeccionar un sistema remoto requiere conectividad con ese sistema. CyberMirror complementa otras herramientas y no sustituye una auditoría profesional.
 
 ## Instalación
+
+Requisitos: Linux, Python 3.10 o superior y `pip`. La inspección de servicios y actualizaciones usa `systemd` y APT cuando están disponibles.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
+cybermirror --help
 ```
 
-## Uso
+## Uso rápido
+
+Para probar el flujo con un servicio local de tu propiedad, inicia un servidor en otra terminal:
 
 ```bash
-cybermirror modules list
-cybermirror system --output reports/system.json
-cybermirror scan http://127.0.0.1:8000 --output reports/web.json
-cybermirror report reports/web.json
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-El inspector web realiza una petición GET sin seguir redirecciones y revisa HTTPS, TLS y encabezados. El inspector local revisa permisos básicos, inventario de servicios y actualizaciones APT con índices locales. Usa únicamente objetivos propios o autorizados.
+Después, desde el entorno virtual:
 
-`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`; los resultados van a stdout y los errores o mensajes de progreso a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. Los informes pueden contener información sensible.
+```bash
+cybermirror scan http://127.0.0.1:8000 --label inicial
+cybermirror scan http://127.0.0.1:8000 --label segunda
+cybermirror history --target http://127.0.0.1:8000
+cybermirror diff inicial segunda
+cybermirror diff --format json
+cybermirror system --format jsonl --no-save
+cybermirror modules list
+```
 
-Los códigos son 0 para ejecución correcta, 1 cuando se alcanza el umbral `--fail-on` o `diff` encuentra cambios nuevos, 2 para argumentos o comparaciones inválidas, 3 para errores de ejecución, lectura o almacenamiento y 4 cuando el alcance no autoriza el objetivo. En `diff`, `--fail-on any` también devuelve 1 si hay hallazgos persistentes. Los errores tienen prioridad sobre el umbral de severidad.
+El primer ejemplo analiza únicamente el servidor local. Para un objetivo remoto autorizado, prepara primero un archivo de alcance como se explica a continuación. `system` analiza el equipo Linux local. `modules info NOMBRE` describe las comprobaciones incluidas.
 
-Los objetivos remotos requieren un archivo `--scope` o `$XDG_CONFIG_HOME/cybermirror/scope.txt` (por defecto `~/.config/cybermirror/scope.txt`), con un host, URL base o CIDR por línea. Los hosts autorizan cualquier puerto; las URL restringen esquema, puerto y ruta. CIDR solo coincide con direcciones IP literales. El equipo local y las direcciones de loopback no requieren archivo. Por seguridad se rechazan rutas con codificación porcentual o segmentos `.` y `..`.
+## Alcance autorizado
 
-## Pruebas
+El motor rechaza los objetivos remotos que no estén expresamente incluidos en un archivo de alcance. Por defecto usa `$XDG_CONFIG_HOME/cybermirror/scope.txt`, o `~/.config/cybermirror/scope.txt` si la variable no está definida. También puedes elegir un archivo con `--scope`:
+
+```text
+# Ejemplo: sustituye estos valores por activos autorizados
+servidor.example
+https://aplicacion.example:8443/app
+192.0.2.0/24
+```
+
+```bash
+cybermirror scan https://aplicacion.example:8443/app --scope ./scope.txt
+```
+
+Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un comentario. Un host autoriza ese nombre en cualquier puerto; una URL restringe esquema, puerto y ruta, incluyendo rutas hijas. Las redes CIDR solo coinciden con direcciones IP literales, no con nombres resueltos por DNS. El análisis de `localhost` y de direcciones de loopback no necesita archivo. Para evitar rutas ambiguas se rechazan credenciales en URL, rutas con codificación porcentual y segmentos `.` o `..`. El alcance no demuestra que tengas autorización: debes obtenerla antes de analizar.
+
+## Historial y comparación
+
+`scan` y `system` guardan sus ejecuciones automáticamente en `$XDG_DATA_HOME/cybermirror/cybermirror.db` o `~/.local/share/cybermirror/cybermirror.db`. Se crea el directorio de la aplicación con permisos 0700 y la base de datos con 0600. Usa `--db RUTA` o `CYBERMIRROR_DB` para cambiar la ubicación; la opción tiene prioridad. `--no-save` evita guardar y `--label TEXTO` añade una etiqueta no numérica. Las etiquetas duplicadas son ambiguas al seleccionar una ejecución: usa sus IDs en ese caso.
+
+`history [--target OBJETIVO] [--limit N] [--db RUTA]` muestra primero las ejecuciones más recientes. `diff [A B] [--target OBJETIVO] [--format text|json] [--db RUTA]` compara dos IDs o etiquetas, con A anterior a B. Sin A y B, compara las dos últimas ejecuciones del objetivo indicado o del objetivo de la ejecución más reciente. Ambas deben corresponder al mismo objetivo normalizado.
+
+La comparación identifica los hallazgos por una huella que combina módulo, identificador de comprobación, objetivo normalizado y elemento revisado. Los resultados pueden ser **new** (nuevo), **persistent** (persistente; se indica si cambió la severidad), **resolved** (resuelto) o **unknown** (desconocido). Si el módulo falló, se omitió o no consta en la segunda ejecución, un hallazgo ausente queda como desconocido. Una comprobación parcial marca el módulo como incompleto para evitar resoluciones falsas.
+
+La huella no demuestra que un problema se haya corregido: refleja únicamente las comprobaciones que se pudieron realizar en ambas ejecuciones.
+
+## Formatos y uso en scripts
+
+`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`. JSON contiene el informe completo; JSONL emite un hallazgo por línea; SARIF 2.1.0 contiene los hallazgos como resultados. El texto es el formato por defecto. Los resultados van a stdout; los errores y mensajes de progreso van a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. El texto solo usa color en una terminal y respeta `NO_COLOR`.
+
+```bash
+cybermirror scan http://127.0.0.1:8000 --format jsonl | jq .
+cybermirror scan http://127.0.0.1:8000 --output informe.json
+cybermirror report informe.json --severity medium --format md
+cybermirror diff --format json > cambios.json
+```
+
+`--output` guarda el informe completo en JSON con independencia del formato de stdout. Los informes de versiones anteriores que carecen de `check_id` o `subject` no son compatibles con el nuevo modelo; conserva una copia si necesitas consultarlos con una versión anterior.
+
+`--fail-on` en `scan`, `system` y `report` acepta una severidad: `informational`, `low`, `medium`, `high` o `critical`. En `report`, el umbral se aplica después de `--severity`. `diff` devuelve 1 si hay hallazgos nuevos; con `--fail-on any`, también si hay persistentes. Los desconocidos no se consideran resueltos.
+
+| Código | Significado |
+| --- | --- |
+| 0 | Ejecución correcta; no se alcanzó el umbral solicitado. |
+| 1 | Se alcanzó el umbral de hallazgos o la condición de `diff`. |
+| 2 | Argumentos, selección de ejecuciones o comparación inválidos. |
+| 3 | Error o revisión incompleta de módulo, archivo o almacenamiento. |
+| 4 | El motor rechazó el objetivo por alcance ausente, inválido o insuficiente. |
+
+Los errores de ejecución tienen prioridad sobre los umbrales. Una respuesta HTTP que no pueda obtenerse deja incompleta la revisión de encabezados y devuelve 3.
+
+## Qué comprueba y qué no
+
+- **Web:** realiza una petición GET sin seguir redirecciones; revisa HTTPS, el certificado TLS y la presencia de algunos encabezados. La presencia de un encabezado no demuestra que su configuración sea efectiva.
+- **Linux:** revisa permisos básicos de `/etc/passwd` y `/etc/shadow`, cuenta servicios activos con systemd y consulta actualizaciones APT usando índices locales que pueden estar desactualizados.
+- No explora rutas, no ejecuta explotación automática, no identifica todas las vulnerabilidades y no sustituye la revisión humana. No hay importadores ni plugins externos implementados.
+- Los informes y la base de datos pueden revelar información sensible. Restringe su acceso y evita compartirlos sin autorización.
+
+## Desarrollo
 
 ```bash
 pytest -q
+ruff check cybermirror tests
 ```
 
-Las pruebas que abren servidores locales necesitan permiso para usar sockets. Consulta [contexto y rumbo](docs/contexto-proyecto.md), [contribución](CONTRIBUTING.md) y [seguridad](SECURITY.md).
+Algunas pruebas crean servidores en loopback y requieren permiso para abrir sockets locales. Consulta [arquitectura](docs/architecture.md), [contexto](docs/contexto-proyecto.md), [roadmap](ROADMAP.md), [contribución](CONTRIBUTING.md) y [seguridad](SECURITY.md). Licencia [MIT](LICENSE).

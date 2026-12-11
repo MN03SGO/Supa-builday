@@ -54,7 +54,7 @@ def inspect_headers(target: str, headers: httpx.Headers) -> list[dict]:
     findings = []
     for key, label, severity, remediation in checks:
         if not headers.get(key, "").strip():
-            findings.append(finding(target, "web.header_missing", key, f"Missing {label}",
+            findings.append(finding(target, f"web.{key.replace('-', '_')}_missing", key, f"Missing {label}",
                 f"The response does not include {label}; impact depends on the application and deployment.",
                 severity, f"{label} absent or empty", remediation))
     csp = headers.get("content-security-policy", "")
