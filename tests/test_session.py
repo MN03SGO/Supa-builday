@@ -133,3 +133,27 @@ def test_saved_token_is_sent_without_password_login(monkeypatch):
     assert len(seen) == 1
     assert seen[0].url.path == "/rest/v1/audits"
     assert seen[0].headers["authorization"] == "Bearer saved-token"
+
+
+def test_cli_login_stores_session(monkeypatch):
+    monkeypatch.setattr(cli, "config", lambda: ("https://test.supabase.co", "key"))
+    monkeypatch.setattr(cli.session, "check_available", lambda: None)
+    monkeypatch.setattr(cli, "credentials", lambda: ("user@example.test", "password"))
+    seen = []
+    monkeypatch.setattr(cli.session, "login", lambda email, password: seen.append((email, password)))
+    result = CliRunner().invoke(cli.app, ["login"])
+    assert result.exit_code == 0, result.output
+    assert seen == [("user@example.test", "password")]
+    assert "session saved" in result.output
+    assert "password" not in result.output
+
+
+def test_cli_login_checks_keyring_before_prompting(monkeypatch):
+    monkeypatch.setattr(cli, "config", lambda: ("https://test.supabase.co", "key"))
+    def unavailable():
+        raise supabase.SupabaseError("No system keyring")
+    monkeypatch.setattr(cli.session, "check_available", unavailable)
+    monkeypatch.setattr(cli, "credentials", lambda: pytest.fail("No password should be requested"))
+    result = CliRunner().invoke(cli.app, ["login"])
+    assert result.exit_code == 1
+    assert "No system keyring" in result.output

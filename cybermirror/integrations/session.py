@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -74,7 +75,8 @@ def _read(backend, url: str) -> dict | None:
         data = json.loads(raw)
         if (not isinstance(data, dict) or not isinstance(data.get("access_token"), str) or not data["access_token"]
                 or not isinstance(data.get("refresh_token"), str) or not data["refresh_token"]
-                or isinstance(data.get("expires_at"), bool) or not isinstance(data.get("expires_at"), (int, float))):
+                or isinstance(data.get("expires_at"), bool) or not isinstance(data.get("expires_at"), (int, float))
+                or not math.isfinite(data["expires_at"]) or data["expires_at"] < 0):
             raise ValueError
         return data
     except (ValueError, TypeError) as exc:
@@ -104,7 +106,8 @@ def _token_request(url: str, key: str, grant: str, body: dict) -> dict:
             refresh = data.get("refresh_token")
             expires_in = data.get("expires_in")
             if (not isinstance(access, str) or not access or not isinstance(refresh, str) or not refresh
-                    or isinstance(expires_in, bool) or not isinstance(expires_in, (int, float)) or expires_in <= 0):
+                    or isinstance(expires_in, bool) or not isinstance(expires_in, (int, float))
+                    or not math.isfinite(expires_in) or expires_in <= 0):
                 raise ValueError
             return {"access_token": access, "refresh_token": refresh, "expires_at": time.time() + expires_in}
     except (httpx.HTTPError, ValueError) as exc:
