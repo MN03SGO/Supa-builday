@@ -306,3 +306,41 @@ def test_show_audit_and_export(monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     assert "Example" in result.output
     assert AuditResult.model_validate_json(output.read_text()) == original
+
+
+def test_modules_catalog_cli():
+    runner = CliRunner()
+    result = runner.invoke(app, ["modules", "list", "--json"])
+    assert result.exit_code == 0, result.output
+    modules = json.loads(result.output)
+    assert {item["name"] for item in modules} == {"web_inspector", "system_inspector"}
+    assert all(item["target"] and item["checks"] and item["command"] for item in modules)
+    result = runner.invoke(app, ["modules", "info", "web_inspector"])
+    assert result.exit_code == 0 and "TLS" in result.output
+    result = runner.invoke(app, ["modules", "info", "unknown"])
+    assert result.exit_code == 1 and "Unknown module" in result.output
+
+
+def test_report_reviews_and_filters_local_audit(tmp_path):
+    original = AuditResult(target="localhost", findings=[
+        Finding(module="system_inspector", title="High result", description="Review", severity="high", target="localhost"),
+        Finding(module="system_inspector", title="Low result", description="Review", severity="low", target="localhost"),
+    ])
+    path = tmp_path / "report.json"
+    contents = original.model_dump_json()
+    path.write_text(contents, encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(app, ["report", str(path)])
+    assert result.exit_code == 0 and "High result" in result.output and "Low result" in result.output
+    result = runner.invoke(app, ["report", str(path), "--severity", "high"])
+    assert result.exit_code == 0 and "High result" in result.output and "Low result" not in result.output
+    assert path.read_text(encoding="utf-8") == contents
+
+
+@pytest.mark.parametrize("content", ['not json', '{"target":"localhost"}', '{"target":"localhost","findings":[]}'])
+def test_report_rejects_incomplete_audit(tmp_path, content):
+    path = tmp_path / "invalid.json"
+    path.write_text(content, encoding="utf-8")
+    result = CliRunner().invoke(app, ["report", str(path)])
+    assert result.exit_code == 1
+    assert "valid CyberMirror JSON report" in result.output

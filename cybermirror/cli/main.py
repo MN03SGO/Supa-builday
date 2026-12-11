@@ -1,4 +1,6 @@
 """CyberMirror command line."""
+from dataclasses import asdict
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -10,10 +12,13 @@ from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity
 from cybermirror.integrations.supabase import SupabaseError, config, get_audit, history, sync
 from cybermirror.integrations import session
+from cybermirror.modules.catalog import BUILTIN_MODULES
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
 
 app = typer.Typer(no_args_is_help=True, help="CyberMirror — Open Source Security Toolkit. Scan only authorized targets.")
+modules_app = typer.Typer(no_args_is_help=True, help="Inspect available built-in modules.")
+app.add_typer(modules_app, name="modules")
 
 
 @app.command()
@@ -26,6 +31,28 @@ def version() -> None:
 def info() -> None:
     """Show the toolkit's purpose and included modules."""
     typer.echo("CyberMirror — Open Source Security Toolkit\nThink like an attacker. Defend like a professional.\nModules: web_inspector, system_inspector\nScan only systems you own or are authorized to test.")
+
+
+@modules_app.command("list")
+def list_modules(as_json: bool = typer.Option(False, "--json", help="Output module metadata as JSON.")) -> None:
+    """List the built-in modules and their scope."""
+    if as_json:
+        typer.echo(json.dumps([asdict(module) for module in BUILTIN_MODULES], indent=2))
+        return
+    for module in BUILTIN_MODULES:
+        typer.echo(f"{module.name} — {module.description}\n  Target: {module.target}\n  Run: {module.command}")
+
+
+@modules_app.command("info")
+def module_info(name: str = typer.Argument(..., help="Module name from modules list.")) -> None:
+    """Show the checks and supported target of a module."""
+    module = next((item for item in BUILTIN_MODULES if item.name == name), None)
+    if module is None:
+        typer.echo(f"Unknown module: {name}. Run 'cybermirror modules list'.", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{module.name}\n{module.description}\nTarget: {module.target}\nRun: {module.command}\nChecks:")
+    for check in module.checks:
+        typer.echo(f"  - {check}")
 
 
 def credentials() -> tuple[str, str]:
@@ -126,14 +153,34 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
     display_and_export(engine.run("localhost"), output, sync_report)
 
 
+def load_report(path: Path) -> AuditResult:
+    """Read a complete audit without inventing missing report fields."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        required = {"target", "started_at", "completed_at", "findings", "errors"}
+        if not isinstance(data, dict) or not required.issubset(data):
+            raise ValueError("Missing audit fields")
+        return AuditResult.model_validate(data)
+    except (OSError, ValueError, ValidationError) as exc:
+        typer.echo("Could not read a valid CyberMirror JSON report.", err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command()
+def report(path: Path = typer.Argument(..., help="Existing CyberMirror JSON report."),
+           severity: Optional[Severity] = typer.Option(None, "--severity", help="Show only findings of this severity.")) -> None:
+    """Review a local JSON report without Supabase or a new scan."""
+    result = load_report(path)
+    if severity is not None:
+        typer.echo(f"Severity filter: {severity.value}")
+        result = result.model_copy(update={"findings": [item for item in result.findings if item.severity == severity]})
+    display_and_export(result, None, False)
+
+
 @app.command()
 def upload(report: Path = typer.Argument(..., help="Existing CyberMirror JSON report.")) -> None:
     """Upload an existing report to Supabase without running a new scan."""
-    try:
-        result = AuditResult.model_validate_json(report.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValidationError) as exc:
-        typer.echo("Could not read a valid CyberMirror JSON report.", err=True)
-        raise typer.Exit(1) from exc
+    result = load_report(report)
     try:
         sync(result, **authentication())
         typer.echo("Report synchronized to Supabase.")

@@ -13,7 +13,7 @@ El Core funciona sin servicios externos. Supabase es opcional para analizar y ex
 - **Web Security Inspector:** comprueba una URL HTTP/HTTPS mediante una solicitud GET sin seguir redirecciones. Revisa HTTPS, el certificado TLS y la presencia de encabezados de seguridad.
 - **System Security Inspector:** revisa permisos básicos de `/etc/passwd` y `/etc/shadow`, cuenta servicios activos con systemd y consulta actualizaciones APT usando índices locales, cuando están disponibles.
 - **Core modular:** registra módulos explícitamente, valida hallazgos con Pydantic, registra errores y consolida resultados.
-- **CLI:** ejecuta análisis, exporta JSON y permite sincronizar, consultar y descargar auditorías.
+- **CLI:** descubre los módulos incluidos, ejecuta análisis, revisa informes locales y permite sincronizar, consultar y descargar auditorías.
 - **Interfaz web:** muestra las auditorías sincronizadas del usuario autenticado, sus hallazgos y recomendaciones; permite descargar el informe JSON.
 - **Supabase:** utiliza Auth, PostgreSQL, la Data API y Row Level Security (RLS) para guardar y aislar los informes por usuario.
 
@@ -60,9 +60,11 @@ En otra terminal, desde el directorio del proyecto y con el entorno virtual acti
 
 ```bash
 cybermirror scan http://127.0.0.1:8000 --output reports/web.json
+cybermirror report reports/web.json
+cybermirror report reports/web.json --severity medium
 ```
 
-Detén el servidor de prueba con **Ctrl+C**. La CLI agrupa los hallazgos por severidad. Un fallo de conexión también es un hallazgo: en ese caso no se revisan los encabezados. Los errores internos de módulo se registran y producen un código de salida distinto de cero. `--output` crea los directorios necesarios y sobrescribe el archivo indicado.
+Detén el servidor de prueba con **Ctrl+C**. `modules list` muestra los módulos incluidos y `modules info` describe su alcance y comprobaciones. `report` permite revisar un JSON existente sin ejecutar otro análisis ni conectarse a Supabase; `--severity` filtra los hallazgos mostrados sin modificar el archivo. La CLI agrupa los hallazgos por severidad. Un fallo de conexión también es un hallazgo: en ese caso no se revisan los encabezados. Los errores internos de módulo se registran y producen un código de salida distinto de cero. `--output` crea los directorios necesarios y sobrescribe el archivo indicado.
 
 ## Configuración de Supabase
 
@@ -198,7 +200,7 @@ tests/             # Pruebas automatizadas
 docs/              # Documentación de arquitectura
 ```
 
-Los módulos Python se registran explícitamente y devuelven hallazgos validados por el Core. No se ejecuta código externo automáticamente. PyYAML está incluido para una futura especificación de módulos, que todavía no se carga ni se ejecuta.
+Los módulos Python se registran explícitamente y devuelven hallazgos validados por el Core. El catálogo de módulos incluidos está en `cybermirror/modules/catalog.py`; no descubre ni instala módulos externos. No se ejecuta código externo automáticamente. PyYAML está incluido para una futura especificación de módulos, que todavía no se carga ni se ejecuta.
 
 ## Pruebas
 
