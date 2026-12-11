@@ -671,3 +671,41 @@ def test_ssh_max_auth_tries_low_severity(lab):
     results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
     item = next(item for item in results if item.check_id == "sys.ssh.max_auth_tries")
     assert item.status == "fail" and item.severity.value == "low" and "4" in item.remediation
+
+
+def test_apparmor_counts_enforcing_and_non_enforcing_profiles(lab):
+    root, runner = lab
+    original = runner.run
+    payload = '{"profiles":{"enforced":"enforce","audit":"complain","open":"unconfined"}}'
+    def apparmor(args, *, timeout):
+        if args[0] == "aa-status":
+            return subprocess.CompletedProcess(args, 0, payload, "")
+        return original(args, timeout=timeout)
+    runner.run = apparmor
+    runner.disabled.add("getenforce")
+    def status():
+        items = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+        return next(item for item in items if item.check_id == "sys.kernel.mac_enforcement")
+    enabled = status()
+    assert enabled.status == "pass" and "enforce=1" in enabled.evidence
+    assert "complain=1" in enabled.evidence and "unconfined=1" in enabled.evidence
+    payload = '{"profiles":{"audit":"complain","open":"unconfined"}}'
+    disabled = status()
+    assert disabled.status == "fail" and "enforce=0" in disabled.evidence
+    payload = "invalid json"
+    assert status().status == "unknown"
+
+
+@pytest.mark.parametrize("key,word", [
+    ("kernel.kptr_restrict", "diagnóstico"),
+    ("kernel.yama.ptrace_scope", "depuradores"),
+    ("net.ipv4.conf.all.rp_filter", "asimétricas"),
+    ("fs.suid_dumpable", "systemd-coredump"),
+])
+def test_kernel_low_severity_includes_tradeoff(lab, key, word):
+    root, runner = lab
+    value = "1" if key == "fs.suid_dumpable" else "0"
+    put(root, "/proc/sys/" + key.replace(".", "/"), value)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=False).scan("localhost")
+    item = next(item for item in results if item.subject == key)
+    assert item.status == "fail" and item.severity.value == "low" and word in item.remediation
