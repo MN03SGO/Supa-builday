@@ -26,16 +26,25 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
         if bool(older) != bool(newer):
             raise ValueError("Provide both run IDs or labels, or neither")
 
+        normalized = normalize_target(target) if target else None
+
         def get_run(identifier):
             if identifier.isdecimal():
                 rows = db.execute("SELECT * FROM runs WHERE id = ?", (int(identifier),)).fetchall()
+                if not rows:
+                    raise ValueError(f"Run ID does not exist: {identifier}")
             else:
-                rows = db.execute("SELECT * FROM runs WHERE label = ? ORDER BY id DESC", (identifier,)).fetchall()
-            if len(rows) != 1:
-                raise ValueError(f"Run identifier is missing or ambiguous: {identifier}")
+                if normalized:
+                    rows = db.execute("SELECT * FROM runs WHERE label = ? AND target = ? ORDER BY id DESC",
+                                      (identifier, normalized)).fetchall()
+                else:
+                    rows = db.execute("SELECT * FROM runs WHERE label = ? ORDER BY id DESC", (identifier,)).fetchall()
+                if not rows:
+                    raise ValueError(f"No run exists with label: {identifier}")
+                if len(rows) > 1:
+                    raise ValueError(f"Label is ambiguous: {identifier}")
             return rows[0]
 
-        normalized = normalize_target(target) if target else None
         if older and newer:
             a, b = get_run(older), get_run(newer)
         else:

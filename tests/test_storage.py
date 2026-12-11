@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 from cybermirror.cli.main import app
 from cybermirror.core.models import AuditResult, Finding, ModuleRun
-from cybermirror.core.storage import connect, database_path, save_run
+from cybermirror.core.storage import DuplicateLabelError, connect, database_path, save_run
 
 
 def sample():
@@ -59,3 +59,32 @@ def test_database_precedence_and_no_save(monkeypatch, tmp_path):
     result = CliRunner().invoke(app, ["system", "--no-save"])
     assert result.exit_code in (0, 3), result.output
     assert not os.path.exists(tmp_path / "env.db")
+
+
+def test_labels_unique_per_normalized_target(tmp_path):
+    path = tmp_path / "history.db"
+    save_run(sample(), path, "baseline")
+    duplicate = sample().model_copy(update={"target": "https://example.test:443"})
+    with pytest.raises(DuplicateLabelError):
+        save_run(duplicate, path, "baseline")
+    save_run(AuditResult(target="http://other.test"), path, "baseline")
+    db = connect(path)
+    try:
+        assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 2
+    finally:
+        db.close()
+
+
+def test_scan_and_system_duplicate_labels_are_usage_errors(monkeypatch, tmp_path):
+    from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
+    from cybermirror.modules.web_inspector.scanner import WebSecurityInspector
+
+    monkeypatch.setattr(SystemSecurityInspector, "scan", lambda self, target: [])
+    monkeypatch.setattr(WebSecurityInspector, "scan", lambda self, target: [])
+    runner = CliRunner()
+    db = str(tmp_path / "history.db")
+    for command in (["system"], ["scan", "http://localhost"]):
+        args = command + ["--db", db, "--label", "initial"]
+        assert runner.invoke(app, args).exit_code == 0
+        result = runner.invoke(app, args)
+        assert result.exit_code == 2 and "Label already used" in result.stderr

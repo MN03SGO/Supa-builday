@@ -76,7 +76,7 @@ Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un co
 
 ## Historial y comparación
 
-`scan` y `system` guardan sus ejecuciones automáticamente en `$XDG_DATA_HOME/cybermirror/cybermirror.db` o `~/.local/share/cybermirror/cybermirror.db`. Se crea el directorio de la aplicación con permisos 0700 y la base de datos con 0600. Usa `--db RUTA` o `CYBERMIRROR_DB` para cambiar la ubicación; la opción tiene prioridad. `--no-save` evita guardar y `--label TEXTO` añade una etiqueta no numérica. Las etiquetas duplicadas son ambiguas al seleccionar una ejecución: usa sus IDs en ese caso.
+`scan` y `system` guardan sus ejecuciones automáticamente en `$XDG_DATA_HOME/cybermirror/cybermirror.db` o `~/.local/share/cybermirror/cybermirror.db`. Se crea el directorio de la aplicación con permisos 0700 y la base de datos con 0600. Usa `--db RUTA` o `CYBERMIRROR_DB` para cambiar la ubicación; la opción tiene prioridad. `--no-save` evita guardar y `--label TEXTO` añade una etiqueta no numérica. Una etiqueta solo puede usarse una vez por objetivo; si se repite entre objetivos, indica `--target` o utiliza los IDs al comparar.
 
 `history [--target OBJETIVO] [--limit N] [--db RUTA]` muestra primero las ejecuciones más recientes. `diff [A B] [--target OBJETIVO] [--format text|json] [--db RUTA]` compara dos IDs o etiquetas, con A anterior a B. Sin A y B, compara las dos últimas ejecuciones del objetivo indicado o del objetivo de la ejecución más reciente. Ambas deben corresponder al mismo objetivo normalizado.
 

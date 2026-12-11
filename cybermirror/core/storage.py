@@ -8,6 +8,10 @@ from cybermirror import __version__
 from cybermirror.core.models import AuditResult, fingerprint, normalize_target
 
 
+class DuplicateLabelError(ValueError):
+    """A label is already assigned to this target."""
+
+
 def database_path(path: Path | None = None) -> Path:
     if path is not None:
         return path.expanduser()
@@ -69,9 +73,16 @@ def save_run(result: AuditResult, path: Path | None = None, label: str | None = 
     db = connect(path)
     try:
         with db:
+            # Serialize the check and insert so concurrent scans cannot reuse a label.
+            db.execute("BEGIN IMMEDIATE")
+            target = normalize_target(result.target)
+            if label is not None and db.execute(
+                "SELECT 1 FROM runs WHERE target = ? AND label = ? LIMIT 1", (target, label)
+            ).fetchone():
+                raise DuplicateLabelError(f"Label already used for this target: {label}")
             cursor = db.execute(
                 "INSERT INTO runs(started_at, finished_at, target, tool_ver, label) VALUES (?, ?, ?, ?, ?)",
-                (result.started_at.isoformat(), result.completed_at.isoformat(), normalize_target(result.target), __version__, label),
+                (result.started_at.isoformat(), result.completed_at.isoformat(), target, __version__, label),
             )
             run_id = cursor.lastrowid
             for module in result.module_runs:
