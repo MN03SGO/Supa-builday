@@ -171,5 +171,23 @@ def show(audit_id: int = typer.Argument(..., min=1, help="Audit ID from the audi
     display_and_export(result, output, False)
 
 
+@app.command()
+def web(port: int = typer.Option(8765, "--port", min=1, max=65535, help="Local web interface port.")) -> None:
+    """Launch the local web interface for synchronized audits."""
+    from cybermirror.web.server import create_server
+    try:
+        server = create_server(port)
+    except (SupabaseError, OSError) as exc:
+        typer.echo(f"Could not start the web interface: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"CyberMirror Web: http://127.0.0.1:{server.server_port}  (Ctrl+C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        typer.echo("\nWeb interface stopped.")
+    finally:
+        server.server_close()
+
+
 if __name__ == "__main__":
     app()

@@ -20,5 +20,8 @@ cybermirror = "cybermirror.cli.main:app"
 [tool.setuptools.packages.find]
 include = ["cybermirror*"]
 
+[tool.setuptools.package-data]
+"cybermirror.web" = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
