@@ -1,5 +1,18 @@
-# Arquitectura
+# Arquitectura local
 
-La CLI registra los módulos incluidos en el motor. Cada módulo recibe un objetivo y devuelve hallazgos; el motor valida los resultados y registra errores sin detener otros módulos. Los informes se procesan localmente.
+CyberMirror es una CLI Python para Linux. El núcleo registra explícitamente los inspectores incluidos, verifica el alcance antes de ejecutarlos, valida cada hallazgo y reúne resultados y errores en un informe. Los módulos reciben un objetivo y devuelven resultados; una excepción de módulo no detiene automáticamente a los demás.
 
-Los módulos externos y su carga desde YAML son propuestas futuras. No se ejecuta código externo automáticamente.
+## Componentes
+
+- `cybermirror/cli`: comandos, opciones, códigos de salida y presentación.
+- `cybermirror/core/engine.py`: registro, control previo del alcance, ejecución y estado de módulos.
+- `cybermirror/core/scope.py`: reglas para hosts, URL base y CIDR; falla de forma cerrada para objetivos remotos fuera de alcance.
+- `cybermirror/core/models.py`: informe, hallazgos, versión de esquema y huellas estables. La huella SHA-256 usa módulo, identificador de comprobación, objetivo normalizado y elemento revisado, sin detalles que puedan cambiar como evidencia o severidad.
+- `cybermirror/core/storage.py`: historial SQLite local, transacciones, claves foráneas y versión de base de datos con `PRAGMA user_version`.
+- `cybermirror/core/comparison.py`: comparación por huella; los hallazgos que no pudieron revisarse en la ejecución nueva se clasifican como desconocidos.
+- `cybermirror/core/output.py`: formatos de informes para terminal y herramientas externas.
+- `cybermirror/modules`: inspectores web y Linux, con un catálogo explícito.
+
+Las comprobaciones incompletas marcan el módulo con estado de error para que una comparación posterior no interprete resultados ausentes como resueltos. SQLite guarda los estados de módulo junto con cada ejecución. Los errores y el progreso se escriben en stderr; los resultados, en stdout.
+
+El archivo de configuración de tiempos de espera iniciado en `core/config.py` todavía no está conectado a una opción de CLI. Los módulos externos, importadores y plugins son propuestas futuras; no se ejecuta código externo automáticamente.

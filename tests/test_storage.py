@@ -57,5 +57,5 @@ def test_database_precedence_and_no_save(monkeypatch, tmp_path):
     assert database_path() == tmp_path / "env.db"
     assert database_path(tmp_path / "explicit.db") == tmp_path / "explicit.db"
     result = CliRunner().invoke(app, ["system", "--no-save"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code in (0, 3), result.output
     assert not os.path.exists(tmp_path / "env.db")

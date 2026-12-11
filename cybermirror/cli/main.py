@@ -81,7 +81,7 @@ def module_info(name: str = typer.Argument(..., help="Module name from modules l
 
 def check_exit_status(result: AuditResult, fail_on: Optional[Severity]) -> None:
     """Prioritize execution errors over a configured severity threshold."""
-    if result.errors:
+    if result.errors or any(module.status == "error" for module in result.module_runs):
         raise typer.Exit(3)
     if fail_on is not None:
         levels = list(Severity)
@@ -99,8 +99,8 @@ def display_and_export(result: AuditResult, output: Optional[Path], fail_on: Opt
         typer.echo(text)
     for error in result.errors:
         typer.echo(f"Error [{error.module}]: {error.message}", err=True)
-    if verbose:
-        for module in result.module_runs:
+    for module in result.module_runs:
+        if module.status == "error" or verbose:
             typer.echo(f"Module {module.module}: {module.status}" + (f" ({module.error})" if module.error else ""), err=True)
     if output is not None:
         try:
