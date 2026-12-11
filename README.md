@@ -62,17 +62,19 @@ El objeto raíz incluye `target`, `started_at`, `completed_at`, `findings` y `er
 3. Configura el origen HTTPS del proyecto y su clave **publishable** (o `anon` heredada). No uses claves `secret` ni `service_role`:
 
 ```bash
-cp .env.example .env
+# Si aún no existe, crea el archivo de configuración:
+[ -f .env ] || cp .env.example .env
 # Edita .env con la URL y clave publicable del proyecto.
-set -a
-source .env
-set +a
 cybermirror scan http://127.0.0.1:8000 --output reports/web.json --sync
 cybermirror system --sync
+cybermirror login  # Guarda una sesión en el llavero del sistema.
+cybermirror upload reports/web.json  # Envía un informe existente, sin repetir el análisis.
 cybermirror audits
+cybermirror show 1 --output reports/recuperado.json  # Sustituye 1 por un ID de tu historial.
+cybermirror logout  # Cierra la sesión actual.
 ```
 
-El archivo `.env` está ignorado por Git y debe tratarse como configuración local; la CLI no lo carga automáticamente. Cada operación solicita correo y contraseña en el terminal, obtiene un token de acceso y lo usa para esa operación; la aplicación no guarda contraseñas ni tokens. `--sync` envía el informe completo, incluidos objetivo y evidencia. Si falla la sincronización, el archivo creado con `--output` sigue disponible y la CLI devuelve error. `audits` muestra hasta 20 informes propios. Para verificar las políticas en el proyecto, ejecuta [la comprobación RLS](supabase/tests/verify_rls.sql) en el SQL Editor después de sincronizar al menos una auditoría. La prueba simula identidades y revierte su transacción; no modifica informes. No sustituye una prueba de extremo a extremo con dos usuarios reales.
+El archivo `.env` está ignorado por Git y debe tratarse como configuración local; CyberMirror lee sus valores desde el directorio actual sin ejecutar el archivo. Las variables de entorno tienen prioridad. Sin una sesión guardada, cada operación solicita correo y contraseña en el terminal. `cybermirror login` guarda los tokens de acceso y renovación en un llavero del sistema compatible, nunca la contraseña; las operaciones posteriores reutilizan la sesión y renuevan el acceso cuando sea necesario. `cybermirror logout` intenta revocar la sesión actual y elimina los tokens locales; si no puede confirmar la revocación, informa del error. Los tokens de acceso ya emitidos pueden seguir siendo válidos hasta su vencimiento. Se necesita un llavero compatible y desbloqueado (por ejemplo, Secret Service o KWallet en Linux); si no hay un backend compatible, se puede seguir usando el inicio manual en cada operación. `--sync` envía el informe completo, incluidos objetivo y evidencia. Si falla la sincronización, el archivo creado con `--output` sigue disponible y la CLI devuelve error. `audits` muestra hasta 20 informes propios; `show` permite consultar o descargar uno por su ID. Para verificar las políticas en el proyecto, ejecuta [la comprobación RLS](supabase/tests/verify_rls.sql) en el SQL Editor después de sincronizar al menos una auditoría. La prueba simula identidades y revierte su transacción; no modifica informes. No sustituye una prueba de extremo a extremo con dos usuarios reales.
 
 ## Arquitectura
 
@@ -84,7 +86,7 @@ El archivo `.env` está ignorado por Git y debe tratarse como configuración loc
 - Los encabezados se evalúan principalmente por presencia: no se comprueba que su contenido sea seguro o eficaz. Los hallazgos requieren revisión humana; no son prueba de explotación. HSTS solo se evalúa para HTTPS.
 - TLS usa el almacén de confianza del sistema y una segunda conexión; no se evitan errores de certificado. El resultado depende del instante y servidor que responda.
 - Los permisos de archivos son solo una revisión parcial; no se inspeccionan ACL, configuraciones SSH, versiones ni vulnerabilidades. Systemd y APT pueden no estar disponibles, y los índices APT pueden estar desactualizados. No necesita privilegios elevados.
-- No hay interfaz web, autenticación local, Supabase Storage, sincronización automática, registro de usuarios, MFA, organizaciones ni integración con Nmap/ZAP/Nuclei. El proyecto Supabase y sus políticas deben configurarse por separado.
+- No hay interfaz web, cuentas locales, Supabase Storage, sincronización automática, registro de usuarios, MFA, organizaciones ni integración con Nmap/ZAP/Nuclei. El proyecto Supabase y sus políticas deben configurarse por separado.
 
 ## Roadmap y contribuciones
 

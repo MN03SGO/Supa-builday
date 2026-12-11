@@ -3,11 +3,13 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from pydantic import ValidationError
 
 from cybermirror import __version__
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity
-from cybermirror.integrations.supabase import SupabaseError, config, history, sync
+from cybermirror.integrations.supabase import SupabaseError, config, get_audit, history, sync
+from cybermirror.integrations import session
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
 
@@ -31,6 +33,41 @@ def credentials() -> tuple[str, str]:
     email = typer.prompt("Supabase email")
     password = typer.prompt("Supabase password", hide_input=True)
     return email, password
+
+
+def authentication() -> dict[str, str]:
+    token = session.get_access_token()
+    if token is not None:
+        return {"token": token}
+    email, password = credentials()
+    return {"email": email, "password": password}
+
+
+@app.command()
+def login() -> None:
+    """Sign in once and save tokens in the system keyring."""
+    try:
+        config()
+        session.check_available()
+        email, password = credentials()
+        session.login(email, password)
+        typer.echo("Signed in; session saved in the system keyring.")
+    except SupabaseError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command()
+def logout() -> None:
+    """Sign out of the current Supabase session."""
+    try:
+        if session.logout():
+            typer.echo("Signed out and removed the saved session.")
+        else:
+            typer.echo("No saved session for this project.")
+    except SupabaseError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
 
 
 def display_and_export(result: AuditResult, output: Optional[Path], do_sync: bool) -> None:
@@ -57,8 +94,7 @@ def display_and_export(result: AuditResult, output: Optional[Path], do_sync: boo
         typer.echo(f"\nReport: {output}")
     if do_sync:
         try:
-            email, password = credentials()
-            sync(result, email, password)
+            sync(result, **authentication())
             typer.echo("Report synchronized to Supabase.")
         except SupabaseError as exc:
             typer.echo(str(exc), err=True)
@@ -91,11 +127,26 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
 
 
 @app.command()
+def upload(report: Path = typer.Argument(..., help="Existing CyberMirror JSON report.")) -> None:
+    """Upload an existing report to Supabase without running a new scan."""
+    try:
+        result = AuditResult.model_validate_json(report.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValidationError) as exc:
+        typer.echo("Could not read a valid CyberMirror JSON report.", err=True)
+        raise typer.Exit(1) from exc
+    try:
+        sync(result, **authentication())
+        typer.echo("Report synchronized to Supabase.")
+    except SupabaseError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command()
 def audits() -> None:
     """List up to 20 of your synchronized audits from Supabase."""
     try:
-        email, password = credentials()
-        rows = history(email, password)
+        rows = history(**authentication())
         if not isinstance(rows, list):
             raise SupabaseError("Supabase returned an unexpected response")
         if not rows:
@@ -106,6 +157,18 @@ def audits() -> None:
     except SupabaseError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
+
+
+@app.command()
+def show(audit_id: int = typer.Argument(..., min=1, help="Audit ID from the audits command."),
+         output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save the audit as JSON.")) -> None:
+    """Show or download one of your synchronized audits."""
+    try:
+        result = get_audit(audit_id, **authentication())
+    except SupabaseError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    display_and_export(result, output, False)
 
 
 if __name__ == "__main__":

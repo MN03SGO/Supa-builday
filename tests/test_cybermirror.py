@@ -220,3 +220,89 @@ def test_supabase_rejects_unexpected_auth_response(monkeypatch):
     monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
     with pytest.raises(supabase.SupabaseError, match="did not return an access token"):
         supabase.sync(AuditResult(target="localhost"), "user@example.test", "password")
+
+
+def test_supabase_config_loads_dotenv_without_overriding_environment(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_PUBLISHABLE_KEY", raising=False)
+    (tmp_path / ".env").write_text("SUPABASE_URL='https://file.supabase.co'\nSUPABASE_PUBLISHABLE_KEY='sb_publishable_file'\n")
+    assert supabase.config() == ("https://file.supabase.co", "sb_publishable_file")
+    monkeypatch.setenv("SUPABASE_URL", "https://env.supabase.co")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_env")
+    assert supabase.config() == ("https://env.supabase.co", "sb_publishable_env")
+
+
+def test_supabase_config_does_not_execute_dotenv(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_PUBLISHABLE_KEY", raising=False)
+    (tmp_path / ".env").write_text("SUPABASE_URL=https://file.supabase.co\nSUPABASE_PUBLISHABLE_KEY='sb_publishable_$(touch owned)'\n")
+    assert supabase.config()[1] == 'sb_publishable_$(touch owned)'
+    assert not (tmp_path / 'owned').exists()
+
+
+def test_upload_existing_report(monkeypatch, tmp_path):
+    from cybermirror.cli import main as cli
+    original = AuditResult(target="http://localhost:8000/")
+    report = tmp_path / "report.json"
+    report.write_text(original.model_dump_json(), encoding="utf-8")
+    sent = []
+    monkeypatch.setattr(cli.session, "get_access_token", lambda: None)
+    monkeypatch.setattr(cli, "credentials", lambda: ("user@example.test", "password"))
+    monkeypatch.setattr(cli, "sync", lambda result, email, password: sent.append(result))
+    result = CliRunner().invoke(app, ["upload", str(report)])
+    assert result.exit_code == 0, result.output
+    assert sent == [original]
+    assert "Report synchronized" in result.output
+
+
+def test_upload_rejects_invalid_report_before_authentication(monkeypatch, tmp_path):
+    from cybermirror.cli import main as cli
+    report = tmp_path / "invalid.json"
+    report.write_text('{"target": "", "findings": "invalid"}', encoding="utf-8")
+    monkeypatch.setattr(cli, "credentials", lambda: pytest.fail("Invalid reports must not ask for credentials"))
+    result = CliRunner().invoke(app, ["upload", str(report)])
+    assert result.exit_code == 1
+    assert "valid CyberMirror JSON" in result.output
+
+
+def test_get_audit_requests_exact_id_and_validates_result(monkeypatch):
+    original = AuditResult(target="http://localhost:8000/")
+    seen = []
+    def handler(request):
+        if request.url.path == "/auth/v1/token":
+            return httpx.Response(200, json={"access_token": "user-token"})
+        seen.append(request)
+        return httpx.Response(200, json=[{"report": original.model_dump(mode="json")}])
+    real_client = httpx.Client
+    monkeypatch.setattr(supabase.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
+    assert supabase.get_audit(3, "user@example.test", "password") == original
+    assert seen[0].url.params["id"] == "eq.3"
+    assert seen[0].headers["authorization"] == "Bearer user-token"
+
+
+def test_get_audit_handles_missing_or_invalid_result(monkeypatch):
+    monkeypatch.setattr(supabase, "request", lambda *args, **kwargs: [])
+    with pytest.raises(supabase.SupabaseError, match="not found or not accessible"):
+        supabase.get_audit(9, "user@example.test", "password")
+    monkeypatch.setattr(supabase, "request", lambda *args, **kwargs: [{"report": {"target": ""}}])
+    with pytest.raises(supabase.SupabaseError, match="invalid audit"):
+        supabase.get_audit(9, "user@example.test", "password")
+    with pytest.raises(supabase.SupabaseError, match="positive integer"):
+        supabase.get_audit(0, "user@example.test", "password")
+
+
+def test_show_audit_and_export(monkeypatch, tmp_path):
+    from cybermirror.cli import main as cli
+    original = AuditResult(target="localhost", findings=[Finding(module="test", title="Example", description="Description", severity="low", target="localhost")])
+    monkeypatch.setattr(cli.session, "get_access_token", lambda: None)
+    monkeypatch.setattr(cli, "credentials", lambda: ("user@example.test", "password"))
+    monkeypatch.setattr(cli, "get_audit", lambda audit_id, email, password: original if audit_id == 3 else pytest.fail("Unexpected audit ID"))
+    output = tmp_path / "download.json"
+    result = CliRunner().invoke(app, ["show", "3", "--output", str(output)])
+    assert result.exit_code == 0, result.output
+    assert "Example" in result.output
+    assert AuditResult.model_validate_json(output.read_text()) == original
