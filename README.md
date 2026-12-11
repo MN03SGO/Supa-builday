@@ -62,9 +62,17 @@ En otra terminal, desde el directorio del proyecto y con el entorno virtual acti
 cybermirror scan http://127.0.0.1:8000 --output reports/web.json
 cybermirror report reports/web.json
 cybermirror report reports/web.json --severity medium
+cybermirror report reports/web.json --format json > reports/copia.json
+cybermirror report reports/web.json --fail-on high
 ```
 
 Detén el servidor de prueba con **Ctrl+C**. `modules list` muestra los módulos incluidos y `modules info` describe su alcance y comprobaciones. `report` permite revisar un JSON existente sin ejecutar otro análisis ni conectarse a Supabase; `--severity` filtra los hallazgos mostrados sin modificar el archivo. La CLI agrupa los hallazgos por severidad. Un fallo de conexión también es un hallazgo: en ese caso no se revisan los encabezados. Los errores internos de módulo se registran y producen un código de salida distinto de cero. `--output` crea los directorios necesarios y sobrescribe el archivo indicado.
+
+### Uso en scripts y CI
+
+`scan`, `system` y `report` aceptan `--fail-on` con una severidad. El comando devuelve **2** si encuentra al menos un hallazgo de esa severidad o superior, y **0** si no alcanza el umbral. El orden es `informational`, `low`, `medium`, `high`, `critical`. Sin `--fail-on`, los hallazgos por sí solos no producen error. Los errores de módulo, archivo o sincronización devuelven **1** y tienen prioridad; los argumentos inválidos también pueden devolver **2**.
+
+El informe y, si se solicita, la sincronización se realizan antes de aplicar el umbral. En `report`, `--severity` limita los hallazgos sobre los que se calcula `--fail-on`, sin modificar el archivo original. `report --format json` emite únicamente el informe JSON en la salida estándar, incluso si el umbral o un error de módulo provoca una salida distinta de cero.
 
 ## Configuración de Supabase
 

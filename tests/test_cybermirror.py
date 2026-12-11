@@ -344,3 +344,53 @@ def test_report_rejects_incomplete_audit(tmp_path, content):
     result = CliRunner().invoke(app, ["report", str(path)])
     assert result.exit_code == 1
     assert "valid CyberMirror JSON report" in result.output
+
+
+@pytest.mark.parametrize(("threshold", "expected"), [
+    ("informational", 2), ("low", 2), ("medium", 2), ("high", 2), ("critical", 0),
+])
+def test_report_fail_on_thresholds(tmp_path, threshold, expected):
+    original = AuditResult(target="localhost", findings=[
+        Finding(module="system_inspector", title="High result", description="Review", severity="high", target="localhost"),
+        Finding(module="system_inspector", title="Low result", description="Review", severity="low", target="localhost"),
+    ])
+    path = tmp_path / "audit.json"
+    path.write_text(original.model_dump_json(), encoding="utf-8")
+    result = CliRunner().invoke(app, ["report", str(path), "--fail-on", threshold])
+    assert result.exit_code == expected, result.output
+
+
+def test_report_json_filter_and_error_precedence(tmp_path):
+    from cybermirror.core.models import ModuleError
+    original = AuditResult(target="localhost", findings=[
+        Finding(module="system_inspector", title="High result", description="Review", severity="high", target="localhost"),
+        Finding(module="system_inspector", title="Low result", description="Review", severity="low", target="localhost"),
+    ])
+    path = tmp_path / "audit.json"
+    path.write_text(original.model_dump_json(), encoding="utf-8")
+    result = CliRunner().invoke(app, ["report", str(path), "--format", "json", "--severity", "low", "--fail-on", "medium"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert [item["title"] for item in payload["findings"]] == ["Low result"]
+    original.errors.append(ModuleError(module="system_inspector", message="Check failed"))
+    path.write_text(original.model_dump_json(), encoding="utf-8")
+    result = CliRunner().invoke(app, ["report", str(path), "--format", "json", "--fail-on", "low"])
+    assert result.exit_code == 1
+    assert json.loads(result.output)["errors"][0]["message"] == "Check failed"
+
+
+def test_scan_threshold_still_writes_report(server, tmp_path):
+    path = tmp_path / "audit.json"
+    result = CliRunner().invoke(app, ["scan", server, "--output", str(path), "--fail-on", "medium"])
+    assert result.exit_code == 2, result.output
+    audit = AuditResult.model_validate_json(path.read_text(encoding="utf-8"))
+    assert any(f.title == "HTTP response received" for f in audit.findings)
+
+
+def test_system_threshold(monkeypatch):
+    from cybermirror.cli import main as cli
+    def scan(self, target):
+        return [{"title": "Unsafe permission", "description": "Review", "severity": "high"}]
+    monkeypatch.setattr(cli.SystemSecurityInspector, "scan", scan)
+    result = CliRunner().invoke(app, ["system", "--fail-on", "high"])
+    assert result.exit_code == 2 and "Unsafe permission" in result.output

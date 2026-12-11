@@ -1,5 +1,6 @@
 """CyberMirror command line."""
 from dataclasses import asdict
+from enum import Enum
 import json
 from pathlib import Path
 from typing import Optional
@@ -17,6 +18,11 @@ from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
 
 app = typer.Typer(no_args_is_help=True, help="CyberMirror — Open Source Security Toolkit. Scan only authorized targets.")
+class ReportFormat(str, Enum):
+    TEXT = "text"
+    JSON = "json"
+
+
 modules_app = typer.Typer(no_args_is_help=True, help="Inspect available built-in modules.")
 app.add_typer(modules_app, name="modules")
 
@@ -97,7 +103,19 @@ def logout() -> None:
         raise typer.Exit(1) from exc
 
 
-def display_and_export(result: AuditResult, output: Optional[Path], do_sync: bool) -> None:
+def check_exit_status(result: AuditResult, fail_on: Optional[Severity]) -> None:
+    """Prioritize execution errors over a configured severity threshold."""
+    if result.errors:
+        raise typer.Exit(1)
+    if fail_on is not None:
+        levels = list(Severity)
+        threshold = levels.index(fail_on)
+        if any(levels.index(item.severity) >= threshold for item in result.findings):
+            raise typer.Exit(2)
+
+
+def display_and_export(result: AuditResult, output: Optional[Path], do_sync: bool,
+                       fail_on: Optional[Severity] = None) -> None:
     typer.echo(f"Target: {result.target}\nFindings: {len(result.findings)} | Module errors: {len(result.errors)}")
     for severity in reversed(list(Severity)):
         group = [item for item in result.findings if item.severity == severity]
@@ -126,14 +144,14 @@ def display_and_export(result: AuditResult, output: Optional[Path], do_sync: boo
         except SupabaseError as exc:
             typer.echo(str(exc), err=True)
             raise typer.Exit(1) from exc
-    if result.errors:
-        raise typer.Exit(1)
+    check_exit_status(result, fail_on)
 
 
 @app.command()
 def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
          output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-         sync_report: bool = typer.Option(False, "--sync", help="Authenticate and upload to Supabase.")) -> None:
+         sync_report: bool = typer.Option(False, "--sync", help="Authenticate and upload to Supabase."),
+         fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
     """Inspect a single authorized web URL."""
     try:
         target = validate_url(url)
@@ -141,16 +159,17 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
         raise typer.BadParameter(str(exc), param_hint="URL") from exc
     engine = AuditEngine()
     engine.register(WebSecurityInspector())
-    display_and_export(engine.run(target), output, sync_report)
+    display_and_export(engine.run(target), output, sync_report, fail_on)
 
 
 @app.command()
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-           sync_report: bool = typer.Option(False, "--sync", help="Authenticate and upload to Supabase.")) -> None:
+           sync_report: bool = typer.Option(False, "--sync", help="Authenticate and upload to Supabase."),
+           fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
     """Inspect security settings on this Linux machine."""
     engine = AuditEngine()
     engine.register(SystemSecurityInspector())
-    display_and_export(engine.run("localhost"), output, sync_report)
+    display_and_export(engine.run("localhost"), output, sync_report, fail_on)
 
 
 def load_report(path: Path) -> AuditResult:
@@ -168,13 +187,20 @@ def load_report(path: Path) -> AuditResult:
 
 @app.command()
 def report(path: Path = typer.Argument(..., help="Existing CyberMirror JSON report."),
-           severity: Optional[Severity] = typer.Option(None, "--severity", help="Show only findings of this severity.")) -> None:
+           severity: Optional[Severity] = typer.Option(None, "--severity", help="Show only findings of this severity."),
+           output_format: ReportFormat = typer.Option(ReportFormat.TEXT, "--format", help="Output as text or JSON."),
+           fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
     """Review a local JSON report without Supabase or a new scan."""
     result = load_report(path)
     if severity is not None:
-        typer.echo(f"Severity filter: {severity.value}")
+        if output_format == ReportFormat.TEXT:
+            typer.echo(f"Severity filter: {severity.value}")
         result = result.model_copy(update={"findings": [item for item in result.findings if item.severity == severity]})
-    display_and_export(result, None, False)
+    if output_format == ReportFormat.JSON:
+        typer.echo(result.model_dump_json(indent=2))
+        check_exit_status(result, fail_on)
+    else:
+        display_and_export(result, None, False, fail_on)
 
 
 @app.command()
