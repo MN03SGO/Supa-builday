@@ -1,0 +1,222 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+from cybermirror.cli.main import app
+from cybermirror.core.engine import AuditEngine
+from cybermirror.core.models import AuditResult, Finding
+from cybermirror.integrations import supabase
+from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
+from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, inspect_headers, validate_url
+
+
+def test_finding_validation():
+    base = dict(module="test", title="Title", description="Description", severity="low", target="localhost")
+    assert Finding(**base).id
+    with pytest.raises(ValidationError):
+        Finding(**{**base, "severity": "severe"})
+    with pytest.raises(ValidationError):
+        Finding(**{**base, "timestamp": "2026-01-01T00:00:00"})
+    with pytest.raises(ValidationError):
+        Finding(**{**base, "title": "  "})
+
+
+def test_engine_normalizes_and_continues():
+    class First:
+        name = "first"
+        def scan(self, target):
+            return [dict(module="forged", target="other", title="Valid", description="Description", severity="low"),
+                    dict(title="Invalid", description="Description", severity="bogus")]
+    class Broken:
+        name = "broken"
+        def scan(self, target):
+            raise RuntimeError("failure")
+    class Last:
+        name = "last"
+        def scan(self, target):
+            return [dict(title="Last", description="Description", severity="informational")]
+    engine = AuditEngine()
+    for module in (First(), Broken(), Last()):
+        engine.register(module)
+    with pytest.raises(ValueError):
+        engine.register(First())
+    result = engine.run("localhost")
+    assert [f.module for f in result.findings] == ["first", "last"]
+    assert all(f.target == "localhost" for f in result.findings)
+    assert len(result.errors) == 2
+    assert len(engine.run("localhost", ["last"]).findings) == 1
+    with pytest.raises(ValueError):
+        engine.run("localhost", ["unknown"])
+
+
+@pytest.mark.parametrize("url", ["example.com", "ftp://example.com", "http://user:pass@example.com", "https://example.com/?secret=1", "http://example.com:99999", "http://example.com\n", "http://exa mple.com"])
+def test_invalid_urls(url):
+    with pytest.raises(ValueError):
+        validate_url(url)
+
+
+def test_headers_and_csp_frame_ancestors():
+    headers = httpx.Headers({"Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Strict-Transport-Security": "max-age=31536000"})
+    assert inspect_headers("https://example.test/", headers) == []
+    missing = inspect_headers("https://example.test/", httpx.Headers({"Content-Security-Policy": "default-src 'none'"}))
+    assert any(f["title"] == "Missing framing protection" for f in missing)
+    assert all(f["severity"] != "critical" for f in missing)
+
+
+@pytest.fixture
+def server():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+            self.end_headers()
+        def log_message(self, *args):
+            pass
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_port}/"
+    httpd.shutdown()
+    thread.join()
+    httpd.server_close()
+
+
+def test_cli_scan_and_json(server, tmp_path):
+    output = tmp_path / "nested" / "audit.json"
+    result = CliRunner().invoke(app, ["scan", server, "--output", str(output)])
+    assert result.exit_code == 0, result.output
+    report = AuditResult.model_validate(json.loads(output.read_text()))
+    assert any(f.title == "HTTP response received" and "200" in f.evidence for f in report.findings)
+    assert not any(f.title == "Missing framing protection" for f in report.findings)
+    assert "MEDIUM" in result.output
+
+
+def test_connection_failure(monkeypatch):
+    class Client:
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def stream(self, *args, **kwargs): raise httpx.ConnectError("unreachable")
+    monkeypatch.setattr(httpx, "Client", Client)
+    assert any(f["title"] == "HTTP request failed" for f in WebSecurityInspector().scan("http://localhost/"))
+
+
+def test_system_module():
+    result = AuditEngine()
+    result.register(SystemSecurityInspector())
+    audit = result.run("localhost")
+    assert not audit.errors
+    assert audit.findings
+    assert all(f.module == "system_inspector" for f in audit.findings)
+
+
+def test_supabase_auth_and_sync(monkeypatch):
+    seen = []
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/auth/v1/token":
+            return httpx.Response(200, json={"access_token": "user-token"})
+        assert request.headers["authorization"] == "Bearer user-token"
+        assert json.loads(request.content)["report"]["target"] == "localhost"
+        return httpx.Response(201, json=[{"id": 1}])
+    real_client = httpx.Client
+    monkeypatch.setattr(supabase.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
+    supabase.sync(AuditResult(target="localhost"), "user@example.test", "password")
+    assert len(seen) == 2
+    assert seen[0].url.params["grant_type"] == "password"
+
+
+def test_cli_basics():
+    runner = CliRunner()
+    for args in (["--help"], ["version"], ["info"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+
+
+def test_tls_invalid_certificate_is_reported(monkeypatch):
+    import ssl
+    from cybermirror.modules.web_inspector import scanner
+    def invalid(*args, **kwargs):
+        raise ssl.SSLCertVerificationError("certificate verify failed")
+    monkeypatch.setattr(scanner.socket, "create_connection", invalid)
+    result = scanner.inspect_tls("https://localhost/")
+    assert result[0]["title"] == "TLS certificate verification failed"
+    assert result[0]["severity"] == "high"
+
+
+def test_supabase_rejects_secret_key(monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_secret_123")
+    with pytest.raises(supabase.SupabaseError):
+        supabase.config()
+
+
+def test_https_rejects_self_signed_certificate(tmp_path):
+    import shutil
+    import ssl
+    import subprocess
+    if not shutil.which("openssl"):
+        pytest.skip("openssl is required to create a test certificate")
+    key = tmp_path / "key.pem"
+    cert = tmp_path / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
+                    "-out", str(cert), "-days", "1", "-subj", "/CN=localhost"],
+                   check=True, capture_output=True, timeout=15)
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+        def log_message(self, *args):
+            pass
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        results = WebSecurityInspector().scan(f"https://localhost:{httpd.server_port}/")
+        assert any(f["title"] == "TLS certificate verification failed" for f in results)
+        assert any(f["title"] == "HTTP request failed" for f in results)
+        assert not any(f["title"] == "HTTP response received" for f in results)
+    finally:
+        httpd.shutdown()
+        thread.join()
+        httpd.server_close()
+
+
+@pytest.mark.parametrize(("phase", "status", "expected"), [
+    ("auth", 400, "authentication failed"),
+    ("database", 404, "apply the migration"),
+    ("database", 403, "RLS policies"),
+])
+def test_supabase_errors_are_actionable_and_do_not_leak_credentials(monkeypatch, phase, status, expected):
+    def handler(request):
+        if request.url.path == "/auth/v1/token":
+            return httpx.Response(status, json={"error": "password"}) if phase == "auth" else httpx.Response(200, json={"access_token": "secret-token"})
+        return httpx.Response(status, json={"message": "secret-token"})
+    real_client = httpx.Client
+    monkeypatch.setattr(supabase.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
+    with pytest.raises(supabase.SupabaseError) as exc:
+        supabase.sync(AuditResult(target="localhost"), "user@example.test", "my-secret-pass")
+    assert expected in str(exc.value)
+    assert "secret-token" not in str(exc.value)
+    assert "my-secret-pass" not in str(exc.value)
+
+
+def test_supabase_rejects_unexpected_auth_response(monkeypatch):
+    real_client = httpx.Client
+    monkeypatch.setattr(supabase.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])), **kwargs))
+    monkeypatch.setenv("SUPABASE_URL", "https://test.supabase.co")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
+    with pytest.raises(supabase.SupabaseError, match="did not return an access token"):
+        supabase.sync(AuditResult(target="localhost"), "user@example.test", "password")

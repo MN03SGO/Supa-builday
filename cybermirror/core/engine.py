@@ -1,0 +1,45 @@
+"""Run explicitly registered modules and collect validated results."""
+from collections.abc import Iterable
+from typing import Any, Protocol
+
+from .models import AuditResult, Finding, ModuleError, utc_now
+
+
+class AuditModule(Protocol):
+    name: str
+
+    def scan(self, target: str) -> Iterable[Finding | dict[str, Any]]: ...
+
+
+class AuditEngine:
+    def __init__(self) -> None:
+        self._modules: dict[str, AuditModule] = {}
+
+    def register(self, module: AuditModule) -> None:
+        name = getattr(module, "name", None)
+        if not isinstance(name, str) or not name.strip() or not callable(getattr(module, "scan", None)):
+            raise ValueError("A module needs a nonempty name and a scan method")
+        if name in self._modules:
+            raise ValueError(f"Module already registered: {name}")
+        self._modules[name] = module
+
+    def run(self, target: str, modules: list[str] | None = None) -> AuditResult:
+        selected = list(self._modules) if modules is None else modules
+        unknown = set(selected) - self._modules.keys()
+        if unknown:
+            raise ValueError(f"Unknown modules: {', '.join(sorted(unknown))}")
+        result = AuditResult(target=target)
+        for name in selected:
+            try:
+                for item in self._modules[name].scan(target):
+                    try:
+                        # Override provenance: a module cannot claim another module or target.
+                        data = item.model_dump() if isinstance(item, Finding) else dict(item)
+                        data.update(module=name, target=target)
+                        result.findings.append(Finding.model_validate(data))
+                    except (ValueError, TypeError) as exc:
+                        result.errors.append(ModuleError(module=name, message=f"Invalid finding: {exc}"))
+            except Exception as exc:
+                result.errors.append(ModuleError(module=name, message=f"Module failed: {type(exc).__name__}: {exc}"))
+        result.completed_at = utc_now()
+        return result
