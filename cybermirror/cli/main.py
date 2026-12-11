@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from cybermirror import __version__
 from cybermirror.core.comparison import compare, history as read_history
 from cybermirror.core.engine import AuditEngine
-from cybermirror.core.models import AuditResult, Severity
+from cybermirror.core.models import AuditResult, Severity, local_host_target
 from cybermirror.core.output import render
 from cybermirror.core.scope import ScopeError
 from cybermirror.core.storage import DuplicateLabelError, save_run
@@ -171,7 +171,7 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
         raise typer.BadParameter("--quiet and --verbose cannot be combined")
     engine = AuditEngine()
     engine.register(SystemSecurityInspector())
-    result = engine.run("localhost", scope=scope)
+    result = engine.run(local_host_target(), scope=scope)
     save_if_requested(result, db, no_save, label, quiet)
     display_and_export(result, output, fail_on, output_format, verbose)
 

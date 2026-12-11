@@ -88,3 +88,25 @@ def test_scan_and_system_duplicate_labels_are_usage_errors(monkeypatch, tmp_path
         assert runner.invoke(app, args).exit_code == 0
         result = runner.invoke(app, args)
         assert result.exit_code == 2 and "Label already used" in result.stderr
+
+
+def test_system_history_uses_local_hostname(monkeypatch, tmp_path):
+    from cybermirror.core import models
+    from cybermirror.core.checks import check
+    from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
+
+    monkeypatch.setattr(models.socket, "gethostname", lambda: "LINUX-UNO")
+    monkeypatch.setattr(SystemSecurityInspector, "scan", lambda self, target: [
+        check("system_inspector", target, "sys.test", "test", "pass")])
+    db = str(tmp_path / "history.db")
+    runner = CliRunner()
+    result = runner.invoke(app, ["system", "--db", db, "--label", "initial", "--format", "json"])
+    assert result.exit_code == 0, result.output
+    assert '"target": "host:linux-uno"' in result.stdout
+    monkeypatch.setattr(models.socket, "gethostname", lambda: "LINUX-DOS")
+    assert runner.invoke(app, ["system", "--db", db, "--label", "initial"]).exit_code == 0
+    conn = connect(tmp_path / "history.db")
+    try:
+        assert [row[0] for row in conn.execute("SELECT target FROM runs ORDER BY id")] == ["host:linux-uno", "host:linux-dos"]
+    finally:
+        conn.close()

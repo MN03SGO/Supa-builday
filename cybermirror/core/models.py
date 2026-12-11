@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from enum import Enum
 from hashlib import sha256
+import socket
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
@@ -11,6 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def local_host_target() -> str:
+    """Identify this machine without resolving its hostname on the network."""
+    return f"host:{socket.gethostname().lower()}"
 
 
 class Severity(str, Enum):
