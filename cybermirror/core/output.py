@@ -6,10 +6,15 @@ from cybermirror.core.models import AuditResult, Severity, fingerprint
 
 
 def render(result: AuditResult, output_format: str) -> str:
+    warning = "ADVERTENCIA: no es una auditoría del sistema real"
     if output_format == "json":
         return result.model_dump_json(indent=2)
     if output_format == "jsonl":
-        return "\n".join(item.model_dump_json() for item in result.findings)
+        lines = [item.model_dump_json() for item in result.findings]
+        if result.test_root is not None:
+            lines.insert(0, json.dumps({"type": "audit_metadata", "target": result.target,
+                                        "test_root": result.test_root, "warning": warning}, ensure_ascii=False))
+        return "\n".join(lines)
     if output_format == "sarif":
         rules = {}
         results = []
@@ -24,9 +29,16 @@ def render(result: AuditResult, output_format: str) -> str:
         payload = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
                    "runs": [{"tool": {"driver": {"name": "CyberMirror", "version": __version__,
                                                  "rules": list(rules.values())}}, "results": results}]}
+        if result.test_root is not None:
+            run = payload["runs"][0]
+            run["properties"] = {"test_root": result.test_root, "target": result.target}
+            run["invocations"] = [{"executionSuccessful": True, "toolExecutionNotifications": [
+                {"level": "warning", "message": {"text": warning}}]}]
         return json.dumps(payload, ensure_ascii=False, indent=2)
     if output_format == "md":
         lines = ["# CyberMirror audit", "", f"Target: `{result.target}`", ""]
+        if result.test_root is not None:
+            lines.extend([f"> **{warning}** (`{result.test_root}`)", ""])
         for item in result.findings:
             lines.extend([f"## {item.title} ({item.severity.value})", "", item.description, "",
                           f"Evidence: {item.evidence}", "", f"Remediation: {item.remediation}", ""])
@@ -34,6 +46,8 @@ def render(result: AuditResult, output_format: str) -> str:
     if output_format != "text":
         raise ValueError(f"Unsupported format: {output_format}")
     lines = [f"Target: {result.target}", f"Findings: {len(result.findings)} | Module errors: {len(result.errors)}"]
+    if result.test_root is not None:
+        lines.append(f"{warning}: {result.test_root}")
     for severity in reversed(list(Severity)):
         group = [item for item in result.findings if item.severity == severity]
         if group:

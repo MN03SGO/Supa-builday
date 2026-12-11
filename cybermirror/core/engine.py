@@ -30,8 +30,14 @@ class AuditEngine:
         unknown = set(selected) - self._modules.keys()
         if unknown:
             raise ValueError(f"Unknown modules: {', '.join(sorted(unknown))}")
-        check_scope(target, scope)
-        result = AuditResult(target=target)
+        roots = [getattr(self._modules[name], "root", None) for name in selected]
+        fixture_root = roots[0] if len(roots) == 1 else None
+        if fixture_root is not None:
+            if target != f"test-root:{fixture_root}":
+                raise ValueError("Test-root scans require their own test-root target")
+        else:
+            check_scope(target, scope)
+        result = AuditResult(target=target, test_root=str(fixture_root) if fixture_root is not None else None)
         for name in selected:
             before_errors = len(result.errors)
             issues = []
@@ -62,8 +68,6 @@ class AuditEngine:
                         result.check_results.append(check)
                         if check.finding:
                             result.findings.append(check.finding)
-                        if check.status == "unknown":
-                            issues.append(f"{check.check_id} ({check.subject}): {check.detail or 'unknown'}")
                     except (ValueError, TypeError) as exc:
                         result.errors.append(ModuleError(module=name, message=f"Invalid finding: {exc}"))
             except Exception as exc:

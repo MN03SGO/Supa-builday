@@ -92,6 +92,7 @@ class ModuleRun(BaseModel):
 class AuditResult(BaseModel):
     schema_version: int = Field(default=1, ge=1, le=1)
     target: str = Field(min_length=1)
+    test_root: str | None = None
     started_at: datetime = Field(default_factory=utc_now)
     completed_at: datetime = Field(default_factory=utc_now)
     findings: list[Finding] = Field(default_factory=list)
@@ -102,6 +103,8 @@ class AuditResult(BaseModel):
 
 def normalize_target(target: str) -> str:
     """Normalize URL hosts, default ports and trailing slashes; preserve path case."""
+    if target.startswith("test-root:"):
+        return "test-root:" + target[len("test-root:"):].rstrip("/")
     if "://" not in target:
         return target.lower().rstrip("/")
     parts = urlsplit(target)

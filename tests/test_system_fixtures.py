@@ -5,6 +5,8 @@ import pytest
 from typer.testing import CliRunner
 
 from cybermirror.cli.main import app
+from cybermirror.core.engine import AuditEngine
+from cybermirror.core.storage import connect, save_run
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 
 
@@ -91,7 +93,7 @@ def test_cli_root_uses_fixture_and_never_saves_host_history(monkeypatch, tmp_pat
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("Host command must not execute"))
     db = tmp_path / "history.db"
     result = CliRunner().invoke(app, ["system", "--root", str(fixture_root), "--db", str(db), "--format", "json"])
-    assert result.exit_code == 3, result.output  # External-command checks are unknown.
+    assert result.exit_code == 0, result.output  # Unknown checks do not fail the module.
     audit = json.loads(result.stdout)
     assert any(item["subject"] == "/etc/passwd" and item["status"] == "fail" for item in audit["check_results"])
     assert not db.exists() and "history saving are disabled" in result.stderr
@@ -102,3 +104,62 @@ def test_cli_root_uses_fixture_and_never_saves_host_history(monkeypatch, tmp_pat
 def test_cli_rejects_invalid_test_roots(root):
     result = CliRunner().invoke(app, ["system", "--root", root])
     assert result.exit_code == 2 and "root" in result.stderr
+
+
+def test_missing_file_is_unknown_without_module_error(fixture_root):
+    (fixture_root / "etc" / "shadow").unlink()
+    inspector = SystemSecurityInspector(root=fixture_root, runner=FakeRunner())
+    engine = AuditEngine()
+    engine.register(inspector)
+    audit = engine.run(f"test-root:{inspector.root}")
+    checks = {item.subject: item for item in audit.check_results}
+    assert checks["/etc/shadow"].status == "unknown" and "FileNotFoundError" in checks["/etc/shadow"].detail
+    assert checks["/etc/passwd"].status == "fail" and checks["systemd"].status == "pass"
+    assert audit.module_runs[0].status == "ok" and audit.errors == []
+
+
+@pytest.mark.parametrize("fmt", ["text", "json", "jsonl", "md", "sarif"])
+def test_root_is_identified_in_every_output(fmt, tmp_path, fixture_root):
+    output = tmp_path / "export.json"
+    args = ["system", "--root", str(fixture_root), "--format", fmt, "--output", str(output)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    target = f"test-root:{fixture_root}"
+    assert str(fixture_root) in result.stdout
+    exported = json.loads(output.read_text())
+    assert exported["target"] == target and exported["test_root"] == str(fixture_root)
+    if fmt == "json":
+        assert json.loads(result.stdout)["test_root"] == str(fixture_root)
+    elif fmt == "jsonl":
+        metadata = json.loads(result.stdout.splitlines()[0])
+        assert metadata["target"] == target and metadata["test_root"] == str(fixture_root)
+    elif fmt == "sarif":
+        run = json.loads(result.stdout)["runs"][0]
+        assert run["properties"]["test_root"] == str(fixture_root)
+        assert "no es una auditoría del sistema real" in run["invocations"][0]["toolExecutionNotifications"][0]["message"]["text"]
+    else:
+        assert "no es una auditoría del sistema real" in result.stdout
+
+
+def test_fixture_and_host_have_distinct_targets(monkeypatch, fixture_root):
+    monkeypatch.setattr(SystemSecurityInspector, "scan", lambda self, target: [])
+    runner = CliRunner()
+    real = json.loads(runner.invoke(app, ["system", "--no-save", "--format", "json"]).stdout)
+    fake = json.loads(runner.invoke(app, ["system", "--root", str(fixture_root), "--format", "json"]).stdout)
+    assert real["target"].startswith("host:") and real["test_root"] is None
+    assert fake["target"] == f"test-root:{fixture_root}" and fake["test_root"] == str(fixture_root)
+    assert real["target"] != fake["target"]
+
+
+def test_explicit_storage_preserves_fixture_root(tmp_path, fixture_root):
+    inspector = SystemSecurityInspector(root=fixture_root, runner=FakeRunner())
+    engine = AuditEngine()
+    engine.register(inspector)
+    audit = engine.run(f"test-root:{inspector.root}")
+    path = tmp_path / "history.db"
+    run_id = save_run(audit, path)
+    db = connect(path)
+    try:
+        assert db.execute("SELECT test_root FROM runs WHERE id = ?", (run_id,)).fetchone()[0] == str(fixture_root)
+    finally:
+        db.close()
