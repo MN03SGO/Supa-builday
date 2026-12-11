@@ -134,7 +134,7 @@ La comprobación de shells de servicio excluye por defecto las cuentas `postgres
 
 Para SSH, `PermitRootLogin` admite como estados seguros `no`, `without-password`, `prohibit-password` y `forced-commands-only`. Los algoritmos débiles predeterminados se notifican con severidad baja cuando se puede establecer su procedencia; los configurados explícitamente y los claramente rotos se notifican con severidad alta. Si no puede determinarse la procedencia de un algoritmo cuyo riesgo depende de ella, la comprobación queda como `unknown`.
 
-AppArmor se considera activo cuando tiene al menos un perfil en `enforce` o `kill`; la evidencia también cuenta los perfiles en `complain` y `unconfined`. SELinux en `enforcing` también satisface la comprobación. Las recomendaciones de sysctl explican posibles efectos sobre depuradores, rutas asimétricas, diagnóstico o `systemd-coredump`.
+AppArmor se considera activo cuando tiene al menos un perfil en `enforce` o `kill`; la evidencia también cuenta los perfiles en `complain` y `unconfined`. Si AppArmor está habilitado pero la auditoría no tiene root, se informa `unknown` porque no se pueden comprobar los modos de sus perfiles. SELinux en `enforcing` también satisface la comprobación. Las recomendaciones de sysctl explican posibles efectos sobre depuradores, rutas asimétricas, diagnóstico o `systemd-coredump`.
 
 La ausencia de `auditd`, `auditctl` o `unattended-upgrade`, así como la falta de ajustes APT de actualización automática, se informa como `fail`. Los errores de permisos o de ejecución que impiden verificar su estado se informan como `unknown`.
 
