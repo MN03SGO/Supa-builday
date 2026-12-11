@@ -16,6 +16,7 @@ from cybermirror.core.comparison import compare, history as read_history
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity
 from cybermirror.core.output import render
+from cybermirror.core.scope import ScopeError
 from cybermirror.core.storage import save_run
 from cybermirror.modules.catalog import BUILTIN_MODULES
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
@@ -127,6 +128,7 @@ def save_if_requested(result: AuditResult, db: Optional[Path], no_save: bool, la
 @app.command()
 def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
          output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
+         scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file."),
          db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
          no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
          label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -143,13 +145,18 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
         raise typer.BadParameter(str(exc), param_hint="URL") from exc
     engine = AuditEngine()
     engine.register(WebSecurityInspector())
-    result = engine.run(target)
+    try:
+        result = engine.run(target, scope=scope)
+    except ScopeError as exc:
+        typer.echo(f"Scope denied: {exc}", err=True)
+        raise typer.Exit(4) from exc
     save_if_requested(result, db, no_save, label, quiet)
     display_and_export(result, output, fail_on, output_format, verbose)
 
 
 @app.command()
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
+           scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file."),
            db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
            no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
            label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -162,7 +169,7 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
         raise typer.BadParameter("--quiet and --verbose cannot be combined")
     engine = AuditEngine()
     engine.register(SystemSecurityInspector())
-    result = engine.run("localhost")
+    result = engine.run("localhost", scope=scope)
     save_if_requested(result, db, no_save, label, quiet)
     display_and_export(result, output, fail_on, output_format, verbose)
 

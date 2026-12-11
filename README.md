@@ -23,7 +23,9 @@ El inspector web realiza una petición GET sin seguir redirecciones y revisa HTT
 
 `scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`; los resultados van a stdout y los errores o mensajes de progreso a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. Los informes pueden contener información sensible.
 
-Los códigos son 0 para ejecución correcta, 1 cuando se alcanza el umbral `--fail-on` o `diff` encuentra cambios nuevos, 2 para argumentos o comparaciones inválidas y 3 para errores de ejecución, lectura o almacenamiento. En `diff`, `--fail-on any` también devuelve 1 si hay hallazgos persistentes. Los errores tienen prioridad sobre el umbral de severidad.
+Los códigos son 0 para ejecución correcta, 1 cuando se alcanza el umbral `--fail-on` o `diff` encuentra cambios nuevos, 2 para argumentos o comparaciones inválidas, 3 para errores de ejecución, lectura o almacenamiento y 4 cuando el alcance no autoriza el objetivo. En `diff`, `--fail-on any` también devuelve 1 si hay hallazgos persistentes. Los errores tienen prioridad sobre el umbral de severidad.
+
+Los objetivos remotos requieren un archivo `--scope` o `$XDG_CONFIG_HOME/cybermirror/scope.txt` (por defecto `~/.config/cybermirror/scope.txt`), con un host, URL base o CIDR por línea. Los hosts autorizan cualquier puerto; las URL restringen esquema, puerto y ruta. CIDR solo coincide con direcciones IP literales. El equipo local y las direcciones de loopback no requieren archivo. Por seguridad se rechazan rutas con codificación porcentual o segmentos `.` y `..`.
 
 ## Pruebas
 

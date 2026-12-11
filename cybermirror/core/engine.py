@@ -1,8 +1,10 @@
 """Run explicitly registered modules and collect validated results."""
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any, Protocol
 
 from .models import AuditResult, Finding, ModuleError, ModuleRun, utc_now
+from .scope import check_scope
 
 
 class AuditModule(Protocol):
@@ -23,11 +25,12 @@ class AuditEngine:
             raise ValueError(f"Module already registered: {name}")
         self._modules[name] = module
 
-    def run(self, target: str, modules: list[str] | None = None) -> AuditResult:
+    def run(self, target: str, modules: list[str] | None = None, scope: Path | None = None) -> AuditResult:
         selected = list(self._modules) if modules is None else modules
         unknown = set(selected) - self._modules.keys()
         if unknown:
             raise ValueError(f"Unknown modules: {', '.join(sorted(unknown))}")
+        check_scope(target, scope)
         result = AuditResult(target=target)
         for name in selected:
             before_errors = len(result.errors)
