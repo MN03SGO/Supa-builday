@@ -203,7 +203,7 @@ class Context:
         root = self.inspector.root or Path("/")
         base_dev = root.stat().st_dev
         started = time.monotonic()
-        count, visited, bad_suid, bad_dirs = 0, 0, [], []
+        count, visited, bad_suid, bad_dirs, incomplete = 0, 0, [], [], []
         if self.allowlist is None:
             allowlist = DEFAULT_SUID
         else:
@@ -225,7 +225,8 @@ class Context:
         stack = list(paths)
         while stack:
             if time.monotonic() - started >= self.max_seconds or count >= self.max_entries:
-                raise Unknown(f"Límite de recorrido alcanzado: {count} entradas")
+                incomplete.append(f"Límite de recorrido alcanzado: {count} entradas")
+                break
             logical = stack.pop()
             if any(logical == p or logical.startswith(p.rstrip("/") + "/") for p in excluded):
                 continue
@@ -237,7 +238,8 @@ class Context:
             except FileNotFoundError:
                 continue
             except OSError as exc:
-                raise Unknown(f"No se puede inspeccionar {logical}: {exc}") from exc
+                incomplete.append(f"No se puede inspeccionar {logical}: {exc}")
+                continue
             if stat.S_ISLNK(info.st_mode) or info.st_dev != base_dev:
                 continue
             count += 1
@@ -251,13 +253,15 @@ class Context:
                     with os.scandir(path) as iterator:
                         for entry in iterator:
                             if time.monotonic() - started >= self.max_seconds or count + len(stack) >= self.max_entries:
-                                raise Unknown(f"Límite de recorrido alcanzado: {self.max_entries} entradas")
+                                incomplete.append(f"Límite de recorrido alcanzado: {self.max_entries} entradas")
+                                stack.clear()
+                                break
                             stack.append(logical.rstrip("/") + "/" + entry.name)
                 except OSError as exc:
-                    raise Unknown(f"No se puede listar {logical}: {exc}") from exc
+                    incomplete.append(f"No se puede listar {logical}: {exc}")
         if not visited:
-            raise Unknown("No hay rutas disponibles para recorrer")
-        return bad_suid, bad_dirs, count
+            incomplete.append("No hay rutas disponibles para recorrer")
+        return bad_suid, bad_dirs, count, incomplete
 
 
 SYSCTL_KEYS = {
@@ -339,10 +343,10 @@ FILE_RULES = (
          "Ejecute chmod 755 /etc/ssh y chown root:root /etc/ssh.", "stat -c '%a %U:%G' /etc/ssh", SSH_REF),
     Rule("sys.ssh.host_key_permissions", "/etc/ssh/ssh_host_*_key", "high", "high", "Permisos inseguros en claves privadas SSH",
          "Ejecute chmod 600 /etc/ssh/ssh_host_*_key y chown root:root /etc/ssh/ssh_host_*_key.",
-         "stat -c '%a %U:%G' /etc/ssh/ssh_host_*_key", SSH_REF, True),
+         "stat -c '%a %U:%G' /etc/ssh/ssh_host_*_key", SSH_REF),
     Rule("sys.files.cron_permissions", "/etc/cron*", "high", "high", "Archivos de cron modificables por otros usuarios",
          "Para cada RUTA indicada ejecute chown root:root RUTA y chmod go-w RUTA.",
-         "stat -c '%a %U:%G %n' /etc/crontab /etc/cron.d /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* 2>/dev/null", CIS, True, "standard"),
+         "stat -c '%a %U:%G %n' /etc/crontab /etc/cron.d /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* 2>/dev/null", CIS, False, "standard"),
 )
 
 
@@ -355,7 +359,7 @@ def ssh_directory(ctx):
 
 def ssh_keys(ctx):
     directory = ctx.inspector._path("/etc/ssh")
-    keys = sorted(directory.glob("ssh_host_*_key"))
+    keys = sorted(path for path in directory.iterdir() if re.fullmatch(r"ssh_host_.*_key", path.name))
     if not keys:
         raise Unknown("No se encontraron claves privadas de host SSH")
     bad, evidence = [], []
@@ -471,7 +475,7 @@ def sudo_nopasswd(ctx):
 NETWORK_RULES = (
     Rule("sys.network.exposed_listeners", "ss -tlnp", "medium", "high", "Hay puertos TCP escuchando en todas las interfaces",
          "Configure cada servicio indicado para escuchar en 127.0.0.1 o ::1 cuando no requiera acceso remoto.",
-         "sudo ss -tlnp", CIS, True, "standard"),
+         "ss -tln", CIS, False, "standard"),
     Rule("sys.network.firewall", "firewall", "high", "medium", "El firewall no tiene una política de entrada restrictiva",
          "Configure el firewall con política de entrada por defecto DROP o REJECT y habilite únicamente servicios autorizados.",
          "sudo nft list ruleset; sudo ufw status; sudo iptables -S", CIS, True, "standard"),
@@ -479,7 +483,7 @@ NETWORK_RULES = (
 
 
 def exposed_listeners(ctx):
-    text = ctx.command(["ss", "-tlnp"])
+    text = ctx.command(["ss", "-tln"])
     if not text.strip():
         raise Unknown("La salida de ss está vacía")
     exposed = []
@@ -494,9 +498,7 @@ def exposed_listeners(ctx):
         if not separator or not port.isdigit():
             raise Unknown(f"Dirección de escucha no reconocida: {address}")
         if host.strip("[]") in ("0.0.0.0", "::", "*"):
-            if "users:(" not in line:
-                raise Unknown(f"Proceso no disponible para {address}")
-            exposed.append(line.strip())
+            exposed.append(line.strip() if "users:(" in line else line.strip() + " (proceso no disponible)")
     return ("fail" if exposed else "pass", "Escuchas expuestas: " + ("; ".join(exposed) if exposed else "ninguna"))
 
 
@@ -561,20 +563,20 @@ def firewall(ctx):
 SYSCTL_RULES = tuple(
     Rule("sys.kernel." + key.replace(".", "_"), key, "medium", "high", f"Valor inseguro de {key}",
          f"Añada '{key} = {expected}' en /etc/sysctl.d/99-cybermirror.conf y aplíquelo con sysctl --system.",
-         f"sysctl -n {key}", KERNEL_REF)
+         f"cat /proc/sys/{key.replace('.', '/')}", KERNEL_REF)
     for key, (expected, _mode) in SYSCTL_KEYS.items()
 )
 
 
 def sysctl_value(ctx, key):
     expected, mode = SYSCTL_KEYS[key]
-    raw = ctx.command(["sysctl", "-n", key]).strip()
+    raw = ctx.read("/proc/sys/" + key.replace(".", "/")).strip()
     try:
         value = int(raw)
-    except ValueError as exc:
-        raise Unknown(f"Valor sysctl inválido para {key}") from exc
+    except ValueError:
+        return "fail", f"Valor sysctl no numérico para {key}: {raw!r}"
     if value not in SYSCTL_VALUES[key]:
-        raise Unknown(f"Valor sysctl fuera de rango para {key}: {value}")
+        return "fail", f"Valor sysctl fuera de rango para {key}: {value}"
     passed = value == expected if mode == "eq" else value >= expected
     return ("pass" if passed else "fail", f"{key}={value}; esperado {'>=' if mode == 'min' else '='}{expected}")
 
@@ -674,17 +676,21 @@ def automatic_updates(ctx):
 WALK_RULES = (
     Rule("sys.files.unexpected_suid_sgid", "suid/sgid", "high", "medium", "Hay archivos SUID/SGID fuera de la lista base",
          "Revise cada archivo indicado; si no requiere privilegios, ejecute chmod u-s,g-s RUTA.",
-         "find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt /home /tmp /var/tmp -xdev -type f -perm /6000 -print", CIS, True, "deep"),
+         "find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt /home /tmp /var/tmp -xdev -type f -perm /6000 -print", CIS, False, "deep"),
     Rule("sys.files.world_writable_directories", "world-writable", "high", "high", "Hay directorios escribibles por todos sin sticky bit",
          "Para cada directorio compartido indicado ejecute chmod +t RUTA; si no debe ser público, ejecute chmod o-w RUTA.",
-         "find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt /home /tmp /var/tmp -xdev -type d -perm -0002 ! -perm -1000 -print", CIS, True, "deep"),
+         "find /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin /opt /home /tmp /var/tmp -xdev -type d -perm -0002 ! -perm -1000 -print", CIS, False, "deep"),
 )
 
 
 def walk_result(ctx, index):
-    suid, directories, count = ctx.walk
+    suid, directories, count, incomplete = ctx.walk
     affected = (suid, directories)[index]
-    return ("fail" if affected else "pass", f"Entradas revisadas: {count}; rutas: " + (", ".join(affected) if affected else "ninguna"))
+    status = "fail" if affected else ("unknown" if incomplete else "pass")
+    evidence = f"Entradas revisadas: {count}; rutas: " + (", ".join(affected) if affected else "ninguna")
+    if incomplete:
+        evidence += "; recorrido incompleto: " + "; ".join(incomplete)
+    return status, evidence
 
 
 def all_rules(profile):

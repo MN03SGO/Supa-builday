@@ -77,6 +77,8 @@ def lab(tmp_path, monkeypatch):
     (root / "etc/sudoers.d").mkdir()
     put(root, "/etc/crontab", "* * * * * root true\n")
     put(root, "/proc/mounts", "/dev/sda / ext4 rw,nodev,nosuid,noexec 0 0\n")
+    for key, (value, _mode) in SYSCTL_KEYS.items():
+        put(root, "/proc/sys/" + key.replace(".", "/"), str(value) + "\n")
     put(root, "/usr/bin/normal", "fixture", 0o755)
     (root / "home").mkdir()
     (root / "tmp").mkdir()
@@ -107,14 +109,25 @@ def test_each_check_pass_fail_and_unknown(lab, check_id, subject, state):
     max_entries = 100000
     if state == "unknown":
         rule = next((item for item in all_rules("deep") if item.check_id == check_id), None)
-        if (rule and rule.privileged) or subject == "/etc/shadow":
+        if rule and rule.privileged:
             privileged = False
+        elif check_id == "sys.unsafe_permissions":
+            (root / subject.lstrip("/")).unlink()
         elif check_id == "sys.ssh.directory_permissions":
             shutil.rmtree(root / "etc/ssh")
+        elif check_id == "sys.ssh.host_key_permissions":
+            (root / "etc/ssh/ssh_host_rsa_key").unlink()
+        elif check_id == "sys.files.cron_permissions":
+            (root / "etc/crontab").unlink()
+        elif check_id == "sys.network.exposed_listeners":
+            runner.disabled.add("ss")
+        elif check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"):
+            max_entries = 1
         elif check_id.startswith("sys.accounts.") or check_id == "sys.unsafe_permissions":
             (root / "etc/passwd").unlink()
         elif check_id.startswith("sys.kernel.") and check_id not in ("sys.kernel.mac_enforcement", "sys.kernel.auditd"):
-            runner.disabled.add("sysctl")
+            rule = next(rule for rule in all_rules("deep") if rule.check_id == check_id)
+            (root / "proc/sys" / rule.subject.replace(".", "/")).unlink()
         elif check_id.startswith("sys.mount."):
             (root / "proc/mounts").unlink()
         elif check_id == "sys.kernel.mac_enforcement":
@@ -161,7 +174,7 @@ def test_each_check_pass_fail_and_unknown(lab, check_id, subject, state):
             runner.ufw = "Status: inactive\n"
         elif check_id.startswith("sys.kernel.") and check_id not in ("sys.kernel.mac_enforcement", "sys.kernel.auditd"):
             rule = next(rule for rule in all_rules("deep") if rule.check_id == check_id)
-            runner.sysctl[rule.subject] = "1" if rule.subject == "fs.suid_dumpable" else "0"
+            put(root, "/proc/sys/" + rule.subject.replace(".", "/"), "1" if rule.subject == "fs.suid_dumpable" else "0")
         elif check_id.startswith("sys.mount."):
             put(root, "/proc/mounts", "/dev/sda / ext4 rw 0 0\n")
         elif check_id == "sys.kernel.mac_enforcement":
@@ -194,6 +207,15 @@ def test_each_check_pass_fail_and_unknown(lab, check_id, subject, state):
     assert all(timeout > 0 for _, timeout in runner.calls)
 
 
+@pytest.mark.parametrize("raw", ["no-numérico", "99"])
+def test_readable_invalid_sysctl_is_failure_not_unknown(lab, raw):
+    root, runner = lab
+    put(root, "/proc/sys/kernel/randomize_va_space", raw)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=False).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.kernel.kernel_randomize_va_space")
+    assert item.status == "fail" and "sysctl" in item.evidence.lower()
+
+
 def test_profiles_only_run_requested_checks(lab):
     root, runner = lab
     basic = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
@@ -209,14 +231,32 @@ def test_profiles_only_run_requested_checks(lab):
     assert "sys.files.unexpected_suid_sgid" in {item.check_id for item in deep}
 
 
+def test_shadow_metadata_requires_no_root_and_reports_inaccessible_path(lab):
+    root, runner = lab
+    inspector = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=False)
+    def result():
+        return next(item for item in inspector.scan("localhost")
+                    if item.check_id == "sys.unsafe_permissions" and item.subject == "/etc/shadow")
+    assert result().status == "pass"
+    (root / "etc/shadow").chmod(0o607)
+    assert result().status == "fail"
+    original = inspector._path
+    def denied(path):
+        if path == "/etc/shadow":
+            raise PermissionError("metadatos inaccesibles")
+        return original(path)
+    inspector._path = denied
+    assert result().status == "unknown" and "metadatos inaccesibles" in result().evidence
+
+
 def test_no_privileges_skip_privileged_commands(lab):
     root, runner = lab
     results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
     privileged = {rule.check_id for rule in all_rules("deep") if rule.privileged}
     assert all(item.status == "unknown" and "root" in item.detail.lower() for item in results if item.check_id in privileged)
-    assert not {args[0] for args, _ in runner.calls}.intersection({"sshd", "ss", "nft", "ufw", "iptables", "auditctl"})
+    assert not {args[0] for args, _ in runner.calls}.intersection({"sshd", "nft", "ufw", "iptables", "auditctl", "sysctl"})
     shadow = next(item for item in results if item.check_id == "sys.unsafe_permissions" and item.subject == "/etc/shadow")
-    assert shadow.status == "unknown" and "root" in shadow.detail.lower()
+    assert shadow.status == "pass" and "0640" in shadow.detail
 
 
 def test_sshd_fallback_parses_includes_with_medium_confidence(lab):
@@ -326,12 +366,12 @@ def test_firewall_checks_nft_when_ufw_is_inactive(lab):
     assert next(item for item in results if item.check_id == "sys.network.firewall").status == "pass"
 
 
-def test_ss_without_process_details_is_unknown(lab):
+def test_ss_without_process_details_is_reported(lab):
     root, runner = lab
     runner.ss += "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
     item = next(item for item in results if item.check_id == "sys.network.exposed_listeners")
-    assert item.status == "unknown" and "Proceso no disponible" in item.detail
+    assert item.status == "fail" and "proceso no disponible" in item.detail
 
 
 def test_unknown_apparmor_does_not_claim_selinux_disabled_means_no_mac(lab):
@@ -398,3 +438,47 @@ def test_firewall_inactive_frontend_without_backends_is_unknown(lab):
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
     item = next(item for item in results if item.check_id == "sys.network.firewall")
     assert item.status == "unknown" and "backends" in item.detail
+
+
+def test_sysctl_permission_error_is_unknown_without_subprocess(lab, monkeypatch):
+    root, runner = lab
+    path = root / "proc/sys/kernel/randomize_va_space"
+    original = Path.open
+
+    def denied(item, *args, **kwargs):
+        if item == path:
+            raise PermissionError("acceso denegado al fixture")
+        return original(item, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", denied)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=False).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.kernel.kernel_randomize_va_space")
+    assert item.status == "unknown" and "acceso denegado" in item.evidence
+    assert not any(args[0] == "sysctl" for args, _ in runner.calls)
+
+
+def test_partial_walk_retains_findings_after_permission_failure(lab, monkeypatch):
+    from contextlib import contextmanager
+
+    root, runner = lab
+    directory = root / "var/tmp"
+    blocked = directory / "a-blocked"
+    blocked.mkdir(parents=True)
+    bad = directory / "z-bad"
+    bad.mkdir()
+    bad.chmod(0o777)
+    put(root, "/var/tmp/z-bad/unsafe", "fixture", 0o4755)
+    original = os.scandir
+
+    @contextmanager
+    def deterministic(path):
+        if Path(path) == blocked:
+            raise PermissionError("directorio no legible")
+        with original(path) as entries:
+            yield iter(sorted(entries, key=lambda item: item.name))
+
+    monkeypatch.setattr(os, "scandir", deterministic)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
+    for check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"):
+        item = next(result for result in results if result.check_id == check_id)
+        assert item.status == "fail" and "directorio no legible" in item.evidence
