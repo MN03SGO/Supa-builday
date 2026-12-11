@@ -15,7 +15,7 @@ from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, insp
 
 
 def test_finding_validation():
-    base = dict(module="test", title="Title", description="Description", severity="low", target="localhost")
+    base = dict(module="test", check_id="test.example", subject="example", title="Title", description="Description", severity="low", target="localhost")
     assert Finding(**base).id
     with pytest.raises(ValidationError):
         Finding(**{**base, "severity": "severe"})
@@ -29,8 +29,8 @@ def test_engine_normalizes_and_continues():
     class First:
         name = "first"
         def scan(self, target):
-            return [dict(module="forged", target="other", title="Valid", description="Description", severity="low"),
-                    dict(title="Invalid", description="Description", severity="bogus")]
+            return [dict(check_id="test.first", subject="example", module="forged", target="other", title="Valid", description="Description", severity="low"),
+                    dict(check_id="test.invalid", subject="example", title="Invalid", description="Description", severity="bogus")]
     class Broken:
         name = "broken"
         def scan(self, target):
@@ -38,7 +38,7 @@ def test_engine_normalizes_and_continues():
     class Last:
         name = "last"
         def scan(self, target):
-            return [dict(title="Last", description="Description", severity="informational")]
+            return [dict(check_id="test.last", subject="example", title="Last", description="Description", severity="informational")]
     engine = AuditEngine()
     for module in (First(), Broken(), Last()):
         engine.register(module)
@@ -203,8 +203,8 @@ def test_modules_catalog_cli():
 
 def test_report_reviews_and_filters_local_audit(tmp_path):
     original = AuditResult(target="localhost", findings=[
-        Finding(module="system_inspector", title="High result", description="Review", severity="high", target="localhost"),
-        Finding(module="system_inspector", title="Low result", description="Review", severity="low", target="localhost"),
+        Finding(module="system_inspector", check_id="test.example", subject="example", title="High result", description="Review", severity="high", target="localhost"),
+        Finding(module="system_inspector", check_id="test.example", subject="example", title="Low result", description="Review", severity="low", target="localhost"),
     ])
     path = tmp_path / "report.json"
     contents = original.model_dump_json()
@@ -231,8 +231,8 @@ def test_report_rejects_incomplete_audit(tmp_path, content):
 ])
 def test_report_fail_on_thresholds(tmp_path, threshold, expected):
     original = AuditResult(target="localhost", findings=[
-        Finding(module="system_inspector", title="High result", description="Review", severity="high", target="localhost"),
-        Finding(module="system_inspector", title="Low result", description="Review", severity="low", target="localhost"),
+        Finding(module="system_inspector", check_id="test.example", subject="example", title="High result", description="Review", severity="high", target="localhost"),
+        Finding(module="system_inspector", check_id="test.example", subject="example", title="Low result", description="Review", severity="low", target="localhost"),
     ])
     path = tmp_path / "audit.json"
     path.write_text(original.model_dump_json(), encoding="utf-8")
@@ -243,8 +243,8 @@ def test_report_fail_on_thresholds(tmp_path, threshold, expected):
 def test_report_json_filter_and_error_precedence(tmp_path):
     from cybermirror.core.models import ModuleError
     original = AuditResult(target="localhost", findings=[
-        Finding(module="system_inspector", title="High result", description="Review", severity="high", target="localhost"),
-        Finding(module="system_inspector", title="Low result", description="Review", severity="low", target="localhost"),
+        Finding(module="system_inspector", check_id="test.example", subject="example", title="High result", description="Review", severity="high", target="localhost"),
+        Finding(module="system_inspector", check_id="test.example", subject="example", title="Low result", description="Review", severity="low", target="localhost"),
     ])
     path = tmp_path / "audit.json"
     path.write_text(original.model_dump_json(), encoding="utf-8")
@@ -270,7 +270,7 @@ def test_scan_threshold_still_writes_report(server, tmp_path):
 def test_system_threshold(monkeypatch):
     from cybermirror.cli import main as cli
     def scan(self, target):
-        return [{"title": "Unsafe permission", "description": "Review", "severity": "high"}]
+        return [{"check_id": "test.unsafe", "subject": "example", "title": "Unsafe permission", "description": "Review", "severity": "high"}]
     monkeypatch.setattr(cli.SystemSecurityInspector, "scan", scan)
     result = CliRunner().invoke(app, ["system", "--fail-on", "high"])
     assert result.exit_code == 2 and "Unsafe permission" in result.output

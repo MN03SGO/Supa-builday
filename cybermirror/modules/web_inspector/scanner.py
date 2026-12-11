@@ -38,8 +38,8 @@ def validate_url(value: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc, parts.path or "/", "", ""))
 
 
-def finding(target: str, title: str, description: str, severity: str, evidence: str = "", remediation: str = "") -> dict:
-    return dict(module=MODULE, target=target, title=title, description=description,
+def finding(target: str, check_id: str, subject: str, title: str, description: str, severity: str, evidence: str = "", remediation: str = "") -> dict:
+    return dict(module=MODULE, target=target, check_id=check_id, subject=subject, title=title, description=description,
                 severity=severity, evidence=evidence, remediation=remediation)
 
 
@@ -54,59 +54,63 @@ def inspect_headers(target: str, headers: httpx.Headers) -> list[dict]:
     findings = []
     for key, label, severity, remediation in checks:
         if not headers.get(key, "").strip():
-            findings.append(finding(target, f"Missing {label}",
+            findings.append(finding(target, "web.header_missing", key, f"Missing {label}",
                 f"The response does not include {label}; impact depends on the application and deployment.",
                 severity, f"{label} absent or empty", remediation))
     csp = headers.get("content-security-policy", "")
     frame_policy = any(part.strip().lower().startswith("frame-ancestors ") and part.strip()[len("frame-ancestors"):].strip()
                        for part in csp.split(";"))
     if not headers.get("x-frame-options", "").strip() and not frame_policy:
-        findings.append(finding(target, "Missing framing protection",
+        findings.append(finding(target, "web.framing_missing", "framing", "Missing framing protection",
             "Neither X-Frame-Options nor a CSP frame-ancestors directive was found; framing may enable clickjacking.",
             "medium", "No X-Frame-Options or CSP frame-ancestors", "Set an appropriate CSP frame-ancestors directive or X-Frame-Options."))
     return findings
 
 
-def inspect_tls(target: str) -> list[dict]:
+def inspect_tls(target: str, timeout: float = TIMEOUT) -> list[dict]:
     parts = urlsplit(target)
     try:
         context = ssl.create_default_context()
-        with socket.create_connection((parts.hostname, parts.port or 443), timeout=TIMEOUT) as raw:
+        with socket.create_connection((parts.hostname, parts.port or 443), timeout=timeout) as raw:
             with context.wrap_socket(raw, server_hostname=parts.hostname) as tls:
                 cert = tls.getpeercert()
         expires = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), timezone.utc)
         remaining = (expires - datetime.now(timezone.utc)).total_seconds() / 86400
         if remaining < 30:
-            return [finding(target, "TLS certificate expires soon", "The verified TLS certificate expires in less than 30 days.",
+            return [finding(target, "web.tls_expiring", "certificate", "TLS certificate expires soon", "The verified TLS certificate expires in less than 30 days.",
                             "medium", f"Expires: {expires.isoformat()}", "Renew the certificate before it expires.")]
-        return [finding(target, "TLS certificate verified", "The certificate chain and hostname were verified using the system trust store.",
+        return [finding(target, "web.tls_verified", "certificate", "TLS certificate verified", "The certificate chain and hostname were verified using the system trust store.",
                         "informational", f"Expires: {expires.isoformat()}", "Monitor certificate expiry and renewal.")]
     except ssl.SSLCertVerificationError as exc:
-        return [finding(target, "TLS certificate verification failed", "The certificate chain, hostname, or validity period could not be verified.",
+        return [finding(target, "web.tls_invalid", "certificate", "TLS certificate verification failed", "The certificate chain, hostname, or validity period could not be verified.",
                         "high", f"Verification error: {getattr(exc, 'verify_message', 'certificate verification failed')}", "Install a valid certificate trusted by clients for this hostname.")]
     except (OSError, ssl.SSLError, ValueError, KeyError) as exc:
-        return [finding(target, "TLS certificate could not be checked", "A verified TLS connection could not be established; certificate validity is unknown.",
+        return [finding(target, "web.tls_unavailable", "certificate", "TLS certificate could not be checked", "A verified TLS connection could not be established; certificate validity is unknown.",
                         "informational", f"{type(exc).__name__}", "Check connectivity and TLS configuration, then retry.")]
 
 
 class WebSecurityInspector:
     name = MODULE
 
+    def __init__(self, timeout: float = TIMEOUT) -> None:
+        from cybermirror.core.config import WebSettings
+        self.timeout = WebSettings(timeout_seconds=timeout).timeout_seconds
+
     def scan(self, target: str) -> list[dict]:
         target = validate_url(target)
         findings = []
         if urlsplit(target).scheme == "http":
-            findings.append(finding(target, "HTTP is not encrypted", "The requested URL uses HTTP, so traffic can be read or modified in transit.",
+            findings.append(finding(target, "web.http_unencrypted", "scheme", "HTTP is not encrypted", "The requested URL uses HTTP, so traffic can be read or modified in transit.",
                                     "medium", "Scheme: http", "Serve the application over HTTPS and redirect HTTP requests to HTTPS."))
         else:
-            findings.extend(inspect_tls(target))
+            findings.extend(inspect_tls(target, self.timeout))
         try:
-            with httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False) as client:
+            with httpx.Client(timeout=self.timeout, follow_redirects=False, trust_env=False) as client:
                 with client.stream("GET", target) as response:
-                    findings.append(finding(target, "HTTP response received", "The server returned an HTTP response. Redirects are not followed.",
+                    findings.append(finding(target, "web.http_response", "response", "HTTP response received", "The server returned an HTTP response. Redirects are not followed.",
                                             "informational", f"Status: {response.status_code}; HTTP version: {response.http_version}"))
                     findings.extend(inspect_headers(target, response.headers))
         except httpx.HTTPError as exc:
-            findings.append(finding(target, "HTTP request failed", "The HTTP response could not be obtained; header checks were skipped.",
+            findings.append(finding(target, "web.http_failed", "response", "HTTP request failed", "The HTTP response could not be obtained; header checks were skipped.",
                                     "medium", f"{type(exc).__name__}", "Check the URL, network connectivity and TLS configuration."))
         return findings

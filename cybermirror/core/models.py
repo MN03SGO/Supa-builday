@@ -1,6 +1,8 @@
 """Validated, serializable audit results."""
 from datetime import datetime, timezone
 from enum import Enum
+from hashlib import sha256
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -23,6 +25,9 @@ class Finding(BaseModel):
 
     id: str = Field(default_factory=lambda: str(uuid4()), min_length=1)
     module: str = Field(min_length=1)
+    check_id: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    schema_version: int = Field(default=1, ge=1, le=1)
     title: str = Field(min_length=1)
     description: str = Field(min_length=1)
     severity: Severity
@@ -45,8 +50,31 @@ class ModuleError(BaseModel):
 
 
 class AuditResult(BaseModel):
+    schema_version: int = Field(default=1, ge=1, le=1)
     target: str = Field(min_length=1)
     started_at: datetime = Field(default_factory=utc_now)
     completed_at: datetime = Field(default_factory=utc_now)
     findings: list[Finding] = Field(default_factory=list)
     errors: list[ModuleError] = Field(default_factory=list)
+
+
+def normalize_target(target: str) -> str:
+    """Normalize URL hosts, default ports and trailing slashes; preserve path case."""
+    if "://" not in target:
+        return target.lower().rstrip("/")
+    parts = urlsplit(target)
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        raise ValueError("Target must have a host and no credentials")
+    scheme = parts.scheme.lower()
+    host = parts.hostname.encode("idna").decode("ascii").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    authority = host if port is None or (scheme, port) in (("http", 80), ("https", 443)) else f"{host}:{port}"
+    return urlunsplit((scheme, authority, parts.path.rstrip("/"), parts.query, parts.fragment))
+
+
+def fingerprint(finding: Finding) -> str:
+    """Hash a stable, unambiguous identity without mutable finding details."""
+    identity = [finding.module, finding.check_id, normalize_target(finding.target), finding.subject]
+    return sha256("|".join(identity).encode("utf-8")).hexdigest()
