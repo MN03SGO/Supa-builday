@@ -122,6 +122,8 @@ Los errores de ejecución tienen prioridad sobre los umbrales. Una respuesta HTT
 
 ## Desarrollo
 
+Para probar las comprobaciones Linux con archivos de prueba, usa `cybermirror system --root RUTA`. La ruta debe ser un directorio existente distinto de `/`; no se siguen enlaces simbólicos dentro de esa raíz. En este modo no se ejecutan comandos del anfitrión ni se guarda la auditoría en el historial; las comprobaciones que necesitan comandos quedan como `unknown`. Desde Python, `SystemSecurityInspector(root=..., runner=...)` permite inyectar un ejecutor de pruebas con métodos `which` y `run`.
+
 ```bash
 pytest -q
 ruff check cybermirror tests
