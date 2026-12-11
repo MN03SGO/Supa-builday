@@ -21,6 +21,9 @@ KERNEL_REF = ("CIS Distribution Independent Linux Benchmark", "https://docs.kern
 DEFAULT_SUID = frozenset({
     "/usr/bin/passwd", "/usr/bin/su", "/usr/bin/sudo", "/usr/bin/mount", "/usr/bin/umount",
     "/usr/bin/chsh", "/usr/bin/chfn", "/usr/bin/gpasswd", "/usr/bin/newgrp",
+    "/usr/bin/pkexec", "/usr/sbin/unix_chkpwd", "/usr/bin/crontab", "/usr/bin/chage",
+    "/usr/bin/expiry", "/usr/bin/ssh-agent", "/usr/bin/dotlockfile", "/usr/bin/fusermount3",
+    "/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/lib/xorg/Xorg.wrap",
     "/usr/lib/openssh/ssh-keysign", "/usr/lib/dbus-1.0/dbus-daemon-launch-helper",
 })
 DEFAULT_SERVICE_ACCOUNTS = frozenset({"postgres", "sync", "shutdown", "halt"})
@@ -264,6 +267,7 @@ class Context:
         if self.max_entries <= 0 or self.max_seconds <= 0:
             raise Unknown("Invalid traversal limit")
         started = time.monotonic()
+        self.walk_deadline = started + self.max_seconds
         mounts = self.mounts
         network_mounts = [path for path, kind, _ in mounts if kind in NETWORK_FS or kind.startswith("fuse.")]
         root = self.inspector.root or Path("/")
@@ -395,6 +399,64 @@ class Context:
         if not roots:
             incomplete.append("No paths are available for traversal")
         return bad_suid, bad_dirs, total, incomplete
+
+    def package_owners(self, paths):
+        """Index only requested paths from dpkg metadata, once per audit."""
+        if hasattr(self, "_package_owners_cached"):
+            return self._package_owners_cached
+        aliases = {path: path for path in paths}
+        for name in ("/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32"):
+            try:
+                resolved = self._resolve_walk_path(name)
+            except (OSError, Unknown):
+                continue
+            if resolved is None:
+                continue
+            canonical = resolved[0].rstrip("/")
+            for path in paths:
+                if path.startswith(canonical + "/"):
+                    aliases[name + path[len(canonical):]] = path
+        owners = {}
+        complete, problems, files = True, [], 0
+        try:
+            directory = self.inspector._path("/var/lib/dpkg/info")
+            with os.scandir(directory) as entries:
+                lists = sorted((entry for entry in entries if entry.name.endswith(".list")), key=lambda entry: entry.name)
+        except OSError as exc:
+            self._package_owners_cached = ({}, False, f"dpkg package metadata unavailable: {exc}")
+            return self._package_owners_cached
+        if not lists:
+            self._package_owners_cached = ({}, False, "No dpkg package lists are available")
+            return self._package_owners_cached
+        for entry in lists:
+            if time.monotonic() >= self.walk_deadline:
+                complete = False
+                problems.append("Package metadata lookup exceeded the traversal time limit")
+                break
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    raise OSError("Package list is not a regular file")
+                timed_out = False
+                with open(entry.path, "r", encoding="utf-8", errors="surrogateescape") as stream:
+                    for line in stream:
+                        if time.monotonic() >= self.walk_deadline:
+                            complete = False
+                            timed_out = True
+                            problems.append("Package metadata lookup exceeded the traversal time limit")
+                            break
+                        logical = line.rstrip("\n")
+                        if logical in aliases:
+                            owners.setdefault(aliases[logical], set()).add(entry.name[:-5])
+                files += 1
+                if timed_out:
+                    break
+            except OSError as exc:
+                complete = False
+                problems.append(f"Cannot read package list {entry.name}: {exc}")
+        if not files:
+            complete = False
+        self._package_owners_cached = (owners, complete, "; ".join(problems) or "dpkg metadata unavailable")
+        return self._package_owners_cached
 
 
 SYSCTL_KEYS = {
@@ -937,10 +999,27 @@ def walk_result(ctx, index):
     suid, directories, count, incomplete = ctx.walk
     affected = (suid, directories)[index]
     status = "fail" if affected else ("unknown" if incomplete else "pass")
-    evidence = f"Entries inspected: {count}; paths: " + (", ".join(affected) if affected else "none")
+    confidence = severity = None
+    details = affected
+    if index == 0 and affected:
+        owners, complete, reason = ctx.package_owners(affected)
+        unowned = [path for path in affected if path not in owners and complete]
+        unknown = [path for path in affected if path not in owners and not complete]
+        details = [f"{path} (package: {', '.join(sorted(owners[path]))})" if path in owners
+                   else f"{path} (no owning package)" if complete else f"{path} (package origin unknown)"
+                   for path in affected]
+        if unowned:
+            severity, confidence = "high", "high"
+        elif unknown:
+            severity, confidence = "medium", "low"
+        else:
+            severity, confidence = "low", "high"
+        if unknown:
+            details.append(reason)
+    evidence = f"Entries inspected: {count}; paths: " + (", ".join(details) if details else "none")
     if incomplete:
         evidence += "; incomplete traversal: " + "; ".join(incomplete)
-    return status, evidence
+    return status, evidence, confidence, None, severity
 
 
 def all_rules(profile):
