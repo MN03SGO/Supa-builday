@@ -1,5 +1,6 @@
 """Small, read-only local Linux inspection; no privilege escalation."""
 import os
+import math
 import platform
 import shutil
 import stat
@@ -54,7 +55,7 @@ class SystemSecurityInspector:
                  runner: CommandRunner | None = None, profile: str = "standard",
                  privileged: bool | None = None, suid_allowlist: Path | None = None,
                  max_entries: int = 250000, max_seconds: float = 15.0,
-                 service_allowlist: Path | None = None) -> None:
+                 service_allowlist: Path | None = None, exclude_paths: tuple[Path, ...] = ()) -> None:
         from cybermirror.core.config import SystemSettings
         self.timeout = SystemSettings(timeout_seconds=timeout).timeout_seconds
         self.root = None
@@ -73,8 +74,16 @@ class SystemSecurityInspector:
         self.privileged = os.geteuid() == 0 if privileged is None else privileged
         self.suid_allowlist = suid_allowlist
         self.service_allowlist = service_allowlist
+        if max_entries < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:
+            raise ValueError("Traversal limits must be positive and finite")
         self.max_entries = max_entries
         self.max_seconds = max_seconds
+        self.exclude_paths = []
+        for path in exclude_paths:
+            expanded = Path(path).expanduser()
+            if not expanded.is_absolute() or ".." in expanded.parts:
+                raise ValueError("Excluded paths must be absolute and cannot contain '..'")
+            self.exclude_paths.append(str(expanded))
 
     def _path(self, path: str) -> Path:
         """Map a logical absolute path to the test root without following escapes."""
@@ -149,5 +158,5 @@ class SystemSecurityInspector:
             detail = "Commands disabled for test root" if isinstance(self.runner, FixtureCommandRunner) else "apt not found"
             results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=detail, remediation="Ejecute sudo apt update && sudo apt upgrade tras revisar los cambios.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=detail))
         results.extend(run_checks(self, target, self.profile, self.privileged, self.suid_allowlist,
-                                  self.max_entries, self.max_seconds, self.service_allowlist))
+                                  self.max_entries, self.max_seconds, self.service_allowlist, self.exclude_paths))
         return results

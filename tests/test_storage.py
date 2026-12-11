@@ -50,6 +50,9 @@ def test_duplicate_finding_rolls_back_run(tmp_path):
 
 
 def test_database_precedence_and_no_save(monkeypatch, tmp_path):
+    from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
+
+    monkeypatch.setattr(SystemSecurityInspector, "scan", lambda self, target: [])
     monkeypatch.delenv("CYBERMIRROR_DB")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     assert database_path() == tmp_path / "xdg/cybermirror/cybermirror.db"

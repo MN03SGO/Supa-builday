@@ -107,10 +107,13 @@ def test_connection_failure(monkeypatch):
                for f in WebSecurityInspector().scan("http://localhost/"))
 
 
-def test_system_module():
+def test_system_module(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
     result = AuditEngine()
-    result.register(SystemSecurityInspector())
-    audit = result.run("localhost")
+    inspector = SystemSecurityInspector(root=root)
+    result.register(inspector)
+    audit = result.run(f"test-root:{inspector.root}")
     assert not audit.errors
     assert audit.check_results
     assert all(f.module == "system_inspector" for f in audit.findings)

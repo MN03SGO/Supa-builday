@@ -226,7 +226,7 @@ def test_profiles_only_run_requested_checks(lab):
     standard = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
     ids = {item.check_id for item in standard}
     assert "sys.network.firewall" in ids and "sys.mount.tmp" in ids
-    assert "sys.files.unexpected_suid_sgid" not in ids
+    assert "sys.files.unexpected_suid_sgid" in ids
     deep = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True).scan("localhost")
     assert "sys.files.unexpected_suid_sgid" in {item.check_id for item in deep}
 
@@ -415,7 +415,7 @@ def test_profile_cli_uses_standard_by_default(lab):
     standard = cli.invoke(app, ["system", "--root", str(root), "--format", "json", "--quiet"])
     assert standard.exit_code == 0, standard.output
     ids = {item["check_id"] for item in json.loads(standard.stdout)["check_results"]}
-    assert "sys.network.firewall" in ids and "sys.files.unexpected_suid_sgid" not in ids
+    assert "sys.network.firewall" in ids and "sys.files.unexpected_suid_sgid" in ids
     basic = cli.invoke(app, ["system", "--root", str(root), "--profile", "basic", "--format", "json", "--quiet"])
     assert "sys.network.firewall" not in {item["check_id"] for item in json.loads(basic.stdout)["check_results"]}
     assert cli.invoke(app, ["system", "--profile", "unsupported"]).exit_code == 2
@@ -547,3 +547,73 @@ def test_mount_noexec_and_inherited_var_tmp_are_explicit(lab):
     var_tmp = items["sys.mount.var_tmp"]
     assert var_tmp.status == "fail" and "no es un montaje separado" in var_tmp.evidence
     assert "mount --bind" in var_tmp.remediation and "partición" in var_tmp.remediation
+
+
+def test_standard_walk_excludes_user_roots_but_deep_includes_them(lab):
+    root, runner = lab
+    put(root, "/home/user/unexpected", "fixture", 0o4755)
+    standard = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    deep = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
+    def item(results):
+        return next(check for check in results if check.check_id == "sys.files.unexpected_suid_sgid")
+    assert item(standard).status == "pass"
+    assert item(deep).status == "fail" and "/home/user/unexpected" in item(deep).evidence
+
+
+@pytest.mark.parametrize("name", [".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", ".cargo", "target"])
+def test_walk_prunes_build_and_cache_directories(lab, name):
+    root, runner = lab
+    put(root, f"/usr/{name}/unwanted", "fixture", 0o4755)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    item = next(check for check in results if check.check_id == "sys.files.unexpected_suid_sgid")
+    assert item.status == "pass" and f"/usr/{name}/unwanted" not in item.evidence
+
+
+def test_walk_custom_exclusion_and_limit_names_root(lab):
+    root, runner = lab
+    put(root, "/opt/kernel-build/unexpected", "fixture", 0o4755)
+    inspector = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
+                                        exclude_paths=(Path("/opt/kernel-build"),))
+    result = next(item for item in inspector.scan("localhost") if item.check_id == "sys.files.unexpected_suid_sgid")
+    assert result.status == "pass"
+    limited = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
+                                      max_entries=1).scan("localhost")
+    item = next(item for item in limited if item.check_id == "sys.files.unexpected_suid_sgid")
+    assert item.status == "unknown" and "raíces incompletas" in item.evidence and "/usr" in item.evidence
+
+
+def test_walk_options_validate_and_exclude(lab):
+    import json
+    from typer.testing import CliRunner
+    from cybermirror.cli.main import app
+
+    root, _runner = lab
+    put(root, "/opt/kernel-build/unexpected", "fixture", 0o4755)
+    args = ["system", "--root", str(root), "--profile", "standard", "--format", "json", "--quiet",
+            "--exclude-path", "/opt/kernel-build", "--walk-max-entries", "1000", "--walk-timeout", "2"]
+    output = CliRunner().invoke(app, args)
+    assert output.exit_code == 0, output.output
+    check = next(item for item in json.loads(output.stdout)["check_results"] if item["check_id"] == "sys.files.unexpected_suid_sgid")
+    assert check["status"] == "pass"
+    assert CliRunner().invoke(app, args + ["--exclude-path", "relative"]).exit_code == 2
+    assert CliRunner().invoke(app, args + ["--walk-max-entries", "0"]).exit_code == 2
+
+
+def test_deep_walk_scans_separately_mounted_starting_root(lab, monkeypatch):
+    root, runner = lab
+    put(root, "/home/user/unexpected", "fixture", 0o4755)
+    home = root / "home"
+    previous_stat = Path.stat
+
+    def separate_device(path, *args, **kwargs):
+        info = previous_stat(path, *args, **kwargs)
+        if path == home or path.is_relative_to(home):
+            fields = list(info)
+            fields[2] = info.st_dev + 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(Path, "stat", separate_device)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
+    item = next(check for check in results if check.check_id == "sys.files.unexpected_suid_sgid")
+    assert item.status == "fail" and "/home/user/unexpected" in item.evidence
