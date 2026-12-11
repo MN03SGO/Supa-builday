@@ -79,7 +79,8 @@ class SystemSecurityInspector:
         return self.root / logical.relative_to("/")
 
     def scan(self, target: str) -> list[CheckResult]:
-        if target not in ("localhost", local_host_target()):
+        valid_targets = ("localhost", local_host_target()) if self.root is None else ("localhost", f"test-root:{self.root}")
+        if target not in valid_targets:
             raise ValueError("The system inspector only supports the local host")
         results = []
         if platform.system() != "Linux":

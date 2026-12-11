@@ -84,7 +84,7 @@ Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un co
 
 Cada comprobación registra `pass`, `fail` o `unknown`. Su huella combina módulo, identificador de comprobación, objetivo normalizado y elemento revisado. La comparación muestra **new** (nuevo), **regression** (`pass` → `fail`), **persistent** (persiste un fallo; se indica si cambió la severidad), **resolved** (`fail` → `pass`) o **unknown** (no se pudo verificar un fallo anterior). Una comprobación sin resultado en la segunda ejecución queda como desconocida, incluso si el módulo terminó correctamente. Los errores de módulo de la segunda ejecución aparecen en una sección independiente.
 
-Al abrir una base de datos anterior, CyberMirror la migra a la versión 2 y conserva sus hallazgos. Solo recupera estados respaldados por los datos existentes; no supone que una comprobación ausente haya pasado.
+Al abrir una base de datos anterior, CyberMirror la migra a la versión 3 y conserva sus hallazgos. Solo recupera estados respaldados por los datos existentes; no supone que una comprobación ausente haya pasado.
 
 La huella no demuestra que un problema se haya corregido: refleja únicamente las comprobaciones que se pudieron realizar en ambas ejecuciones.
 
@@ -122,7 +122,7 @@ Los errores de ejecución tienen prioridad sobre los umbrales. Una respuesta HTT
 
 ## Desarrollo
 
-Para probar las comprobaciones Linux con archivos de prueba, usa `cybermirror system --root RUTA`. La ruta debe ser un directorio existente distinto de `/`; no se siguen enlaces simbólicos dentro de esa raíz. En este modo no se ejecutan comandos del anfitrión ni se guarda la auditoría en el historial; las comprobaciones que necesitan comandos quedan como `unknown`. Desde Python, `SystemSecurityInspector(root=..., runner=...)` permite inyectar un ejecutor de pruebas con métodos `which` y `run`.
+Para probar las comprobaciones Linux con archivos de prueba, usa `cybermirror system --root RUTA`. La ruta debe ser un directorio existente distinto de `/`; no se siguen enlaces simbólicos dentro de esa raíz. El informe identifica la raíz con `test_root` y un objetivo `test-root:`, y señala que no corresponde al sistema real. En JSONL se antepone una línea de metadatos. En este modo no se ejecutan comandos del anfitrión ni se guarda la auditoría en el historial desde la CLI; las comprobaciones que necesitan comandos quedan como `unknown`. Desde Python, `SystemSecurityInspector(root=..., runner=...)` permite inyectar un ejecutor de pruebas con métodos `which` y `run`.
 
 ```bash
 pytest -q

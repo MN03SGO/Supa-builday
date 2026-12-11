@@ -113,8 +113,19 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                     migrate_checks(db)
                     db.execute("PRAGMA user_version = 2")
                 elif current_version != 2:
+                    if current_version != 3:
+                        raise ValueError(f"Unsupported database version: {current_version}")
+                version = current_version if current_version == 3 else 2
+        if version == 2:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                current_version = db.execute("PRAGMA user_version").fetchone()[0]
+                if current_version == 2:
+                    db.execute("ALTER TABLE runs ADD COLUMN test_root TEXT")
+                    db.execute("PRAGMA user_version = 3")
+                elif current_version != 3:
                     raise ValueError(f"Unsupported database version: {current_version}")
-        elif version != 2:
+        elif version != 3:
             raise ValueError(f"Unsupported database version: {version}")
         db.row_factory = sqlite3.Row
         return db
@@ -135,8 +146,8 @@ def save_run(result: AuditResult, path: Path | None = None, label: str | None = 
             ).fetchone():
                 raise DuplicateLabelError(f"Label already used for this target: {label}")
             cursor = db.execute(
-                "INSERT INTO runs(started_at, finished_at, target, tool_ver, label) VALUES (?, ?, ?, ?, ?)",
-                (result.started_at.isoformat(), result.completed_at.isoformat(), target, __version__, label),
+                "INSERT INTO runs(started_at, finished_at, target, tool_ver, label, test_root) VALUES (?, ?, ?, ?, ?, ?)",
+                (result.started_at.isoformat(), result.completed_at.isoformat(), target, __version__, label, result.test_root),
             )
             run_id = cursor.lastrowid
             for module in result.module_runs:

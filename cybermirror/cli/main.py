@@ -204,7 +204,7 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
         inspector = SystemSecurityInspector(root=root)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--root") from exc
-    target = local_host_target()
+    target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()
     validate_label(target, db, label)
     engine = AuditEngine()
     engine.register(inspector)
