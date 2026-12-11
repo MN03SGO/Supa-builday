@@ -77,3 +77,14 @@ def test_vercel_build_emits_only_public_config(tmp_path):
     failed = subprocess.run(["node", "scripts/build-frontend.mjs"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert failed.returncode != 0
     assert "sb_secret_not_allowed" not in failed.stderr
+
+
+def test_frontend_findings_filter():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("Node.js is required to verify the frontend filters")
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["node", "tests/test_frontend_filters.mjs"], cwd=root, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

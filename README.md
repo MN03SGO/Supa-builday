@@ -138,7 +138,7 @@ cybermirror web
 
 Abre **http://127.0.0.1:8765** e inicia sesión con tu usuario de Supabase Auth. Para usar otro puerto, ejecuta `cybermirror web --port 9000`. El servidor escucha únicamente en el equipo local; detenlo con **Ctrl+C**.
 
-La interfaz permite ver hasta 20 auditorías sincronizadas, seleccionar una, revisar sus hallazgos y descargar su JSON. Consulta Supabase directamente con el token del usuario y las políticas RLS existentes. La sesión web es independiente de la sesión de la CLI y solo permanece en la memoria de la pestaña; al recargar o cerrarla debes iniciar sesión de nuevo.
+La interfaz permite ver hasta 20 auditorías sincronizadas, seleccionar una, buscar hallazgos, filtrarlos por severidad y descargar su JSON completo. Consulta Supabase directamente con el token del usuario y las políticas RLS existentes. La sesión web es independiente de la sesión de la CLI y solo permanece en la memoria de la pestaña; al recargar o cerrarla debes iniciar sesión de nuevo.
 
 La web **no ejecuta análisis**. Primero ejecuta y sincroniza un informe desde la CLI.
 

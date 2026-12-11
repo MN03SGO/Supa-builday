@@ -70,7 +70,21 @@
         </div>
         <div class="workspace-grid">
           <section class="panel history-panel" id="audits" aria-labelledby="audits-title"><div class="panel-heading"><div><div class="green-label">// HISTORIAL</div><h3 id="audits-title">Actividad reciente</h3></div><span class="panel-count" id="audit-count">—</span></div><p class="panel-description">Selecciona un análisis para ver sus resultados.</p><div id="audit-list" class="audit-list" aria-live="polite"></div><div id="empty-audits" class="empty-state" hidden><span>◎</span><strong>Aún no hay auditorías</strong><p>Sincroniza un análisis desde la CLI para verlo aquí.</p><code>cybermirror system --sync</code></div><div class="history-foot"><span>PROTEGIDO CON RLS</span><span>SUPABASE ↗</span></div></section>
-          <section class="panel detail-panel" id="findings" aria-labelledby="detail-title"><div class="panel-heading"><div><div class="green-label">// ANÁLISIS SELECCIONADO</div><h3 id="detail-title">Detalle de auditoría</h3></div><button id="download" class="icon-button" type="button" title="Descargar JSON" aria-label="Descargar informe JSON" disabled>↓</button></div><div id="detail-empty" class="detail-empty"><span>⌁</span><p>Selecciona una auditoría para explorar sus hallazgos.</p></div><div id="detail-content" hidden><div class="target-block"><span>OBJETIVO</span><strong id="detail-target"></strong><small id="detail-date"></small></div><div class="findings-heading"><span>HALLAZGOS</span><span id="findings-count"></span></div><div id="findings-list" class="findings-list"></div><div id="module-errors" class="module-errors" hidden></div></div></section>
+          <section class="panel detail-panel" id="findings" aria-labelledby="detail-title"><div class="panel-heading"><div><div class="green-label">// ANÁLISIS SELECCIONADO</div><h3 id="detail-title">Detalle de auditoría</h3></div><button id="download" class="icon-button" type="button" title="Descargar JSON" aria-label="Descargar informe JSON" disabled>↓</button></div><div id="detail-empty" class="detail-empty"><span>⌁</span><p>Selecciona una auditoría para explorar sus hallazgos.</p></div><div id="detail-content" hidden><div class="target-block"><span>OBJETIVO</span><strong id="detail-target"></strong><small id="detail-date"></small></div><div class="findings-heading"><span>HALLAZGOS</span><span id="findings-count" aria-live="polite"></span></div>
+            <div class="finding-controls" aria-label="Filtrar hallazgos">
+              <label class="visually-hidden" for="finding-search">Buscar hallazgos</label>
+              <input id="finding-search" type="search" autocomplete="off" placeholder="Buscar hallazgos o evidencia">
+              <label class="visually-hidden" for="severity-filter">Filtrar por severidad</label>
+              <select id="severity-filter">
+                <option value="all">Todas las severidades</option>
+                <option value="critical">Crítica</option>
+                <option value="high">Alta</option>
+                <option value="medium">Media</option>
+                <option value="low">Baja</option>
+                <option value="informational">Informativa</option>
+              </select>
+            </div>
+            <div id="findings-list" class="findings-list" aria-live="polite"></div><div id="module-errors" class="module-errors" hidden></div></div></section>
         </div>
       </section>
       <footer class="page-footer"><span>CYBERMIRROR <i>●</i> OPEN SOURCE SECURITY TOOLKIT</span><span>CONSTRUIDO PARA DEFENDER <b>↗</b></span></footer>

@@ -47,6 +47,8 @@ function clearSession(message) {
   state.selected = null;
   $("audit-list").replaceChildren();
   $("findings-list").replaceChildren();
+  $("finding-search").value = "";
+  $("severity-filter").value = "all";
   $("detail-content").hidden = true;
   $("detail-empty").hidden = false;
   setSignedIn(false);
@@ -149,6 +151,17 @@ function renderHistory() {
   }
 }
 
+
+function filterFindings(findings, query, severity) {
+  const needle = query.trim().toLocaleLowerCase("es");
+  return findings.filter((finding) => {
+    if (severity !== "all" && finding.severity !== severity) return false;
+    if (!needle) return true;
+    return [finding.title, finding.description, finding.evidence, finding.remediation, finding.module]
+      .some((value) => typeof value === "string" && value.toLocaleLowerCase("es").includes(needle));
+  });
+}
+
 function renderFindings() {
   const audit = state.selected;
   $("download").disabled = !audit;
@@ -159,18 +172,20 @@ function renderFindings() {
   if (!audit) return;
   $("detail-target").textContent = audit.report.target || "Objetivo no disponible";
   $("detail-date").textContent = `Auditoría #${audit.id} · ${dateLabel(audit.created_at)}`;
-  const findings = findingsOf(audit).slice().sort((a, b) => {
+  const allFindings = findingsOf(audit);
+  const findings = filterFindings(allFindings, $("finding-search").value, $("severity-filter").value).sort((a, b) => {
     const rank = (value) => severityOrder.includes(value) ? severityOrder.indexOf(value) : severityOrder.length;
     return rank(a.severity) - rank(b.severity);
   });
-  $("findings-count").textContent = `${findings.length} EN TOTAL`;
-  if (!findings.length) list.append(element("p", "panel-description", "Este informe no contiene hallazgos."));
+  $("findings-count").textContent = findings.length === allFindings.length ? `${findings.length} EN TOTAL` : `${findings.length} DE ${allFindings.length}`;
+  if (!findings.length) list.append(element("p", "panel-description", allFindings.length ? "Ningún hallazgo coincide con los filtros." : "Este informe no contiene hallazgos."));
   for (const finding of findings) {
     const severity = severityOrder.includes(finding.severity) ? finding.severity : "unknown";
     const card = element("article", "finding");
     const summary = element("div", "finding-summary");
     summary.append(element("span", `severity ${severity}`, severityLabels[severity] || "Sin clasificar"), element("strong", "", finding.title || "Hallazgo sin título"));
     card.append(summary);
+    if (finding.module) card.append(element("p", "finding-module", `MÓDULO  /  ${finding.module}`));
     if (finding.description) card.append(element("p", "", finding.description));
     if (finding.evidence) card.append(element("p", "evidence", `EVIDENCIA  /  ${finding.evidence}`));
     if (finding.remediation) card.append(element("p", "remediation", `↳ ${finding.remediation}`));
@@ -216,6 +231,8 @@ async function start() {
   $("logout").addEventListener("click", logout);
   $("refresh").addEventListener("click", refreshAudits);
   $("download").addEventListener("click", download);
+  $("finding-search").addEventListener("input", renderFindings);
+  $("severity-filter").addEventListener("change", renderFindings);
   try {
     const response = await fetch("/config.json", { cache: "no-store" });
     if (!response.ok) throw new Error("configuration");
