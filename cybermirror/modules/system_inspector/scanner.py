@@ -54,7 +54,7 @@ class SystemSecurityInspector:
     def __init__(self, timeout: float = 8.0, *, root: Path | None = None,
                  runner: CommandRunner | None = None, profile: str = "standard",
                  privileged: bool | None = None, suid_allowlist: Path | None = None,
-                 max_entries: int = 250000, max_seconds: float = 15.0,
+                 max_entries: int = 2000000, max_seconds: float = 120.0,
                  service_allowlist: Path | None = None, exclude_paths: tuple[Path, ...] = (),
                  listener_allowlist: Path | None = None) -> None:
         from cybermirror.core.config import SystemSettings

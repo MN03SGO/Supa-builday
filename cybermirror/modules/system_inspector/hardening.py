@@ -1,5 +1,6 @@
 """Read-only Linux hardening checks. Each rule returns pass, fail or unknown."""
 from dataclasses import dataclass, replace
+from collections import deque
 from functools import cached_property
 from fnmatch import fnmatchcase
 import json
@@ -74,7 +75,7 @@ def evaluate(rule, target, context, function):
 
 
 class Context:
-    def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
+    def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=2000000, max_seconds=120.0,
                  service_allowlist=None, exclude_paths=(), listener_allowlist=None):
         self.inspector = inspector
         self.privileged = privileged
@@ -224,15 +225,49 @@ class Context:
             raise self._walk_cached
         return self._walk_cached
 
+    def _resolve_walk_path(self, logical):
+        """Resolve root aliases inside a fixture without resolving into the host."""
+        base = self.inspector.root
+        if base is None:
+            resolved = Path(os.path.realpath(logical))
+            return str(resolved), resolved
+        pending = deque(Path(logical).parts[1:])
+        resolved = []
+        links = 0
+        while pending:
+            part = pending.popleft()
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not resolved:
+                    raise Unknown(f"Root alias escapes the test root: {logical}")
+                resolved.pop()
+                continue
+            path = base.joinpath(*resolved, part)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return None
+            if stat.S_ISLNK(info.st_mode):
+                links += 1
+                if links > 40:
+                    raise Unknown(f"Too many symbolic links in root: {logical}")
+                destination = Path(os.readlink(path))
+                if destination.is_absolute():
+                    resolved = []
+                pending.extendleft(reversed([p for p in destination.parts if p != "/"]))
+            else:
+                resolved.append(part)
+        return "/" + "/".join(resolved), base.joinpath(*resolved)
+
     def _walk(self):
         if self.max_entries <= 0 or self.max_seconds <= 0:
             raise Unknown("Invalid traversal limit")
-        mounts = self.mounts
-        excluded = [path for path, kind, _ in mounts if kind in NETWORK_FS or kind.startswith("fuse.")]
-        root = self.inspector.root or Path("/")
-        root_devices = {}
         started = time.monotonic()
-        count, visited, bad_suid, bad_dirs, incomplete = 0, 0, [], [], []
+        mounts = self.mounts
+        network_mounts = [path for path, kind, _ in mounts if kind in NETWORK_FS or kind.startswith("fuse.")]
+        root = self.inspector.root or Path("/")
+        bad_suid, bad_dirs, incomplete = [], [], []
         if self.allowlist is None:
             allowlist = DEFAULT_SUID
         else:
@@ -255,57 +290,111 @@ class Context:
                 libraries = sorted("/" + item.name for item in entries if item.name.startswith("lib"))
         except OSError as exc:
             raise Unknown(f"Cannot enumerate /lib* roots: {exc}") from exc
-        paths = ["/usr", "/bin", "/sbin", *libraries, "/opt", "/etc"]
+        requested = ["/usr", "/bin", "/sbin", *libraries, "/opt", "/etc"]
         if self.inspector.profile == "deep":
-            paths.extend(("/home", "/tmp", "/var/tmp"))
-        stack = [(path, path) for path in reversed(paths)]
-        while stack:
-            logical, origin = stack.pop()
-            if time.monotonic() - started >= self.max_seconds or count >= self.max_entries:
-                pending = sorted({origin, *(source for _, source in stack)})
-                incomplete.append(f"Traversal limit reached: {count} entries; incomplete roots: {', '.join(pending)}")
-                break
-            if Path(logical).name in PRUNED_NAMES or any(
-                logical == p or logical.startswith(p.rstrip("/") + "/") for p in (*excluded, *self.exclude_paths)
-            ):
-                continue
+            requested.extend(("/home", "/tmp", "/var/tmp"))
+        candidates = []
+        for logical in requested:
             try:
-                if self.inspector.root is not None and (self.inspector.root / logical.lstrip("/")).is_symlink():
+                resolved = self._resolve_walk_path(logical)
+                if resolved is None:
                     continue
-                path = self.inspector._path(logical)
-                info = path.lstat()
+                canonical, path = resolved
+                info = path.stat()
             except FileNotFoundError:
                 continue
-            except OSError as exc:
-                incomplete.append(f"Cannot inspect {logical}: {exc}")
+            except (Unknown, OSError) as exc:
+                incomplete.append(f"Cannot resolve root {logical}: {exc}")
                 continue
-            if stat.S_ISLNK(info.st_mode):
-                continue
-            if logical == origin:
-                root_devices[origin] = info.st_dev
-            if info.st_dev != root_devices.get(origin):
-                continue
-            count += 1
-            visited += 1
-            if stat.S_ISREG(info.st_mode) and info.st_mode & (stat.S_ISUID | stat.S_ISGID) and logical not in allowlist:
-                bad_suid.append(logical)
             if stat.S_ISDIR(info.st_mode):
-                if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
-                    bad_dirs.append(logical)
-                try:
-                    with os.scandir(path) as iterator:
-                        for entry in iterator:
-                            if time.monotonic() - started >= self.max_seconds or count + len(stack) >= self.max_entries:
-                                pending = sorted({origin, *(source for _, source in stack)})
-                                incomplete.append(f"Traversal limit reached: {count} entries; incomplete roots: {', '.join(pending)}")
-                                stack.clear()
-                                break
-                            stack.append((logical.rstrip("/") + "/" + entry.name, origin))
-                except OSError as exc:
-                    incomplete.append(f"Cannot list {logical}: {exc}")
-        if not visited:
+                candidates.append((canonical, path, info))
+        # A parent root already covers its nested aliases on the same filesystem.
+        roots = []
+        for candidate in sorted(candidates, key=lambda item: (len(Path(item[0]).parts), item[0])):
+            canonical, _path, info = candidate
+            if any((canonical == parent or canonical.startswith(parent.rstrip("/") + "/"))
+                   and info.st_dev == parent_info.st_dev for parent, _, parent_info in roots):
+                continue
+            roots.append(candidate)
+        excluded = list(network_mounts) + list(self.exclude_paths)
+        for path in self.exclude_paths:
+            try:
+                resolved = self._resolve_walk_path(path)
+                if resolved is not None:
+                    excluded.append(resolved[0])
+            except (Unknown, OSError) as exc:
+                incomplete.append(f"Cannot resolve excluded path {path}: {exc}")
+
+        def is_excluded(logical):
+            return any(logical == value or logical.startswith(value.rstrip("/") + "/") for value in excluded)
+
+        states = deque()
+        for logical, path, info in roots:
+            if is_excluded(logical):
+                continue
+            state = {"root": logical, "device": info.st_dev, "count": 1, "stack": [(logical, path)], "started": False}
+            if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
+                bad_dirs.append(logical)
+            states.append(state)
+        total = 0
+        while states:
+            if time.monotonic() - started >= self.max_seconds:
+                interrupted = [state["root"] for state in states if state["started"]]
+                not_started = [state["root"] for state in states if not state["started"]]
+                if interrupted:
+                    incomplete.append("Time limit reached; interrupted roots: " + ", ".join(interrupted))
+                if not_started:
+                    incomplete.append("Time limit reached; roots not scanned: " + ", ".join(not_started))
+                break
+            state = states.popleft()
+            state["started"] = True
+            logical, path = state["stack"].pop()
+            stopped = False
+            try:
+                with os.scandir(path) as iterator:
+                    for entry in iterator:
+                        if time.monotonic() - started >= self.max_seconds:
+                            incomplete.append(f"Time limit reached; interrupted root: {state['root']}")
+                            state["stack"].clear()
+                            stopped = True
+                            break
+                        if state["count"] >= self.max_entries:
+                            incomplete.append(f"Entry limit reached for root {state['root']}: {state['count']} entries")
+                            state["stack"].clear()
+                            stopped = True
+                            break
+                        state["count"] += 1
+                        child = logical.rstrip("/") + "/" + entry.name
+                        if entry.name in PRUNED_NAMES or is_excluded(child):
+                            continue
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                            if not is_dir and not entry.is_file(follow_symlinks=False):
+                                continue
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError as exc:
+                            incomplete.append(f"Cannot inspect {child} in root {state['root']}: {exc}")
+                            continue
+                        if info.st_dev != state["device"]:
+                            continue
+                        if is_dir:
+                            if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
+                                bad_dirs.append(child)
+                            state["stack"].append((child, Path(entry.path)))
+                        elif info.st_mode & (stat.S_ISUID | stat.S_ISGID) and child not in allowlist:
+                            bad_suid.append(child)
+            except OSError as exc:
+                incomplete.append(f"Cannot list {logical} in root {state['root']}: {exc}")
+            if stopped or not state["stack"]:
+                total += state["count"]
+            else:
+                states.append(state)
+        total += sum(state["count"] for state in states)
+        if not roots:
             incomplete.append("No paths are available for traversal")
-        return bad_suid, bad_dirs, count, incomplete
+        return bad_suid, bad_dirs, total, incomplete
 
 
 SYSCTL_KEYS = {
@@ -860,7 +949,7 @@ def all_rules(profile):
     return [rule for rule in rules if levels[rule.profile] <= levels[profile]]
 
 
-def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
+def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=2000000, max_seconds=120.0,
                service_allowlist=None, exclude_paths=(), listener_allowlist=None):
     ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist, exclude_paths, listener_allowlist)
     results = ssh_results(ctx, target)
