@@ -64,6 +64,33 @@ def put(root, path, content, mode=0o644):
     return item
 
 
+def _mock_direntry_device(monkeypatch, predicate):
+    from contextlib import contextmanager
+    original = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.entry = entry
+
+        def __getattr__(self, name):
+            return getattr(self.entry, name)
+
+        def stat(self, *args, **kwargs):
+            info = self.entry.stat(*args, **kwargs)
+            if predicate(Path(self.entry.path)):
+                fields = list(info)
+                fields[2] = info.st_dev + 1
+                return os.stat_result(fields)
+            return info
+
+    @contextmanager
+    def scan(path):
+        with original(path) as entries:
+            yield (Entry(entry) for entry in entries)
+
+    monkeypatch.setattr(os, "scandir", scan)
+
+
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     root = tmp_path / "root"
@@ -303,7 +330,7 @@ def test_walk_limits_allowlist_and_symlinks(lab, tmp_path):
     assert items["sys.files.unexpected_suid_sgid"].status == "pass"
     limited = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
                                       max_entries=1).scan("localhost")
-    assert all(item.status == "unknown" and "Traversal limit" in item.detail for item in limited
+    assert all(item.status == "unknown" and "limit reached" in item.detail.lower() for item in limited
                if item.check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"))
     missing = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
                                       suid_allowlist=tmp_path / "missing").scan("localhost")
@@ -348,17 +375,7 @@ def test_scan_metadata_is_persisted(lab, tmp_path):
 def test_walk_does_not_cross_devices(lab, monkeypatch):
     root, runner = lab
     put(root, "/home/other-device/unexpected", "fixture", 0o4755)
-    previous_stat = Path.stat
-
-    def other_device(path, *args, **kwargs):
-        info = previous_stat(path, *args, **kwargs)
-        if path == root / "home/other-device":
-            fields = list(info)
-            fields[2] = info.st_dev + 1
-            return os.stat_result(fields)
-        return info
-
-    monkeypatch.setattr(Path, "stat", other_device)
+    _mock_direntry_device(monkeypatch, lambda path: path == root / "home/other-device")
     results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True).scan("localhost")
     assert next(item for item in results if item.check_id == "sys.files.unexpected_suid_sgid").status == "pass"
 
@@ -596,7 +613,7 @@ def test_walk_custom_exclusion_and_limit_names_root(lab):
     limited = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
                                       max_entries=1).scan("localhost")
     item = next(item for item in limited if item.check_id == "sys.files.unexpected_suid_sgid")
-    assert item.status == "unknown" and "incomplete roots" in item.evidence and "/usr" in item.evidence
+    assert item.status == "unknown" and "limit reached" in item.evidence.lower() and "/usr" in item.evidence
 
 
 def test_walk_options_validate_and_exclude(lab):
@@ -631,6 +648,7 @@ def test_deep_walk_scans_separately_mounted_starting_root(lab, monkeypatch):
         return info
 
     monkeypatch.setattr(Path, "stat", separate_device)
+    _mock_direntry_device(monkeypatch, lambda path: path == home or path.is_relative_to(home))
     results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
     item = next(check for check in results if check.check_id == "sys.files.unexpected_suid_sgid")
     assert item.status == "fail" and "/home/user/unexpected" in item.evidence
@@ -824,3 +842,41 @@ def test_system_messages_are_in_english(lab):
     unknown = items["sys.network.exposed_listeners"]
     assert unknown.status == "unknown" and "Tool unavailable" in unknown.evidence
     assert items["sys.accounts.uid_zero"].status == "pass" and "UID 0:" in items["sys.accounts.uid_zero"].evidence
+
+
+def test_aliased_and_nested_roots_are_scanned_once(lab, monkeypatch):
+    from contextlib import contextmanager
+
+    root, runner = lab
+    (root / "bin").symlink_to("usr/bin", target_is_directory=True)
+    (root / "sbin").symlink_to("/usr/bin", target_is_directory=True)
+    (root / "lib").symlink_to("/usr/bin", target_is_directory=True)
+    calls = []
+    original = os.scandir
+    @contextmanager
+    def counted(path):
+        calls.append(str(path))
+        with original(path) as entries:
+            yield entries
+    monkeypatch.setattr(os, "scandir", counted)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.files.unexpected_suid_sgid")
+    assert item.status == "pass"
+    assert calls.count(str(root / "usr/bin")) == 1
+
+
+def test_small_root_completes_when_another_reaches_its_budget(lab):
+    root, runner = lab
+    for number in range(8):
+        put(root, f"/usr/many/file{number}", "fixture")
+    directory = root / "opt/tiny"
+    directory.mkdir(parents=True)
+    directory.chmod(0o777)
+    put(root, "/opt/tiny/unsafe", "fixture", 0o4755)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
+                                      max_entries=4, max_seconds=10).scan("localhost")
+    for check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"):
+        item = next(check for check in results if check.check_id == check_id)
+        assert item.status == "fail" and "/opt/tiny" in item.evidence
+        assert "Entry limit reached for root /usr" in item.evidence
+        assert "Entry limit reached for root /opt" not in item.evidence
