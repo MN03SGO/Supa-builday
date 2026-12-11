@@ -2,10 +2,22 @@
 import { mkdir, copyFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const origin = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
-const key = process.env.SUPABASE_PUBLISHABLE_KEY || '';
+function cleanValue(value) {
+  const trimmed = (value || '').trim();
+  const quote = trimmed[0];
+  if (trimmed.length >= 2 && (quote === "'" || quote === '"') && trimmed[trimmed.length - 1] === quote) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+const origin = cleanValue(process.env.SUPABASE_URL).replace(/\/+$/, '');
+const key = cleanValue(process.env.SUPABASE_PUBLISHABLE_KEY);
+if (!origin) {
+  throw new Error('Missing SUPABASE_URL. Add it to Vercel Environment Variables for Production.');
+}
 if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(origin)) {
-  throw new Error('SUPABASE_URL must be an HTTPS hosted Supabase project origin');
+  throw new Error('Invalid SUPABASE_URL. Enter only https://<project-ref>.supabase.co in Vercel.');
 }
 let publicKey = /^sb_publishable_[A-Za-z0-9_-]+$/.test(key);
 if (!publicKey && key.split('.').length === 3) {

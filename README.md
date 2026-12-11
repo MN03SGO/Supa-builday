@@ -161,6 +161,8 @@ node scripts/build-frontend.mjs
 
 Esto genera `dist/`; no despliega el sitio. El proyecto y sus variables deben configurarse en Vercel por separado.
 
+Si el build indica que `SUPABASE_URL` falta o no es válida, revisa la variable en **Settings → Environment Variables** de Vercel. Su valor debe ser únicamente `https://<project-ref>.supabase.co` y debe estar habilitada para **Production**. Tras modificar una variable, crea un nuevo despliegue para que se aplique.
+
 ## Formato de los informes
 
 El objeto raíz incluye `target`, `started_at`, `completed_at`, `findings` y `errors`. Cada `Finding` incluye identificador, módulo, título, descripción, severidad, objetivo, evidencia, remediación y fecha. Las severidades permitidas son `informational`, `low`, `medium`, `high` y `critical`.

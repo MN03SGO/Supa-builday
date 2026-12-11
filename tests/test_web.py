@@ -73,6 +73,16 @@ def test_vercel_build_emits_only_public_config(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads((tmp_path / "dist/config.json").read_text()) == {"url": env["SUPABASE_URL"], "key": env["SUPABASE_PUBLISHABLE_KEY"]}
     assert {p.name for p in (tmp_path / "dist").iterdir()} == {"index.html", "app.css", "app.js", "config.json"}
+    env["SUPABASE_URL"] = '  "https://test.supabase.co/"  '
+    env["SUPABASE_PUBLISHABLE_KEY"] = "  'sb_publishable_test'  "
+    cleaned = subprocess.run(["node", "scripts/build-frontend.mjs"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert json.loads((tmp_path / "dist/config.json").read_text()) == {"url": "https://test.supabase.co", "key": "sb_publishable_test"}
+    env["SUPABASE_URL"] = " "
+    missing = subprocess.run(["node", "scripts/build-frontend.mjs"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert missing.returncode != 0
+    assert "Missing SUPABASE_URL" in missing.stderr
+    env["SUPABASE_URL"] = "https://test.supabase.co"
     env["SUPABASE_PUBLISHABLE_KEY"] = "sb_secret_not_allowed"
     failed = subprocess.run(["node", "scripts/build-frontend.mjs"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert failed.returncode != 0
