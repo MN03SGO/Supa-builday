@@ -1,0 +1,47 @@
+"""Render audit results for terminal use and pipelines."""
+import json
+
+from cybermirror import __version__
+from cybermirror.core.models import AuditResult, Severity, fingerprint
+
+
+def render(result: AuditResult, output_format: str) -> str:
+    if output_format == "json":
+        return result.model_dump_json(indent=2)
+    if output_format == "jsonl":
+        return "\n".join(item.model_dump_json() for item in result.findings)
+    if output_format == "sarif":
+        rules = {}
+        results = []
+        levels = {"informational": "note", "low": "note", "medium": "warning", "high": "error", "critical": "error"}
+        for item in result.findings:
+            rules.setdefault(item.check_id, {"id": item.check_id, "shortDescription": {"text": item.title}})
+            results.append({"ruleId": item.check_id, "level": levels[item.severity.value],
+                            "message": {"text": item.description},
+                            "partialFingerprints": {"cybermirror/v1": fingerprint(item)},
+                            "properties": {"target": item.target, "subject": item.subject,
+                                           "evidence": item.evidence, "remediation": item.remediation}})
+        payload = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+                   "runs": [{"tool": {"driver": {"name": "CyberMirror", "version": __version__,
+                                                 "rules": list(rules.values())}}, "results": results}]}
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+    if output_format == "md":
+        lines = ["# CyberMirror audit", "", f"Target: `{result.target}`", ""]
+        for item in result.findings:
+            lines.extend([f"## {item.title} ({item.severity.value})", "", item.description, "",
+                          f"Evidence: {item.evidence}", "", f"Remediation: {item.remediation}", ""])
+        return "\n".join(lines).rstrip()
+    if output_format != "text":
+        raise ValueError(f"Unsupported format: {output_format}")
+    lines = [f"Target: {result.target}", f"Findings: {len(result.findings)} | Module errors: {len(result.errors)}"]
+    for severity in reversed(list(Severity)):
+        group = [item for item in result.findings if item.severity == severity]
+        if group:
+            lines.append(f"\n{severity.value.upper()} ({len(group)})")
+            for item in group:
+                lines.append(f"  - {item.title}: {item.description}")
+                if item.evidence:
+                    lines.append(f"    Evidence: {item.evidence}")
+                if item.remediation:
+                    lines.append(f"    Remediation: {item.remediation}")
+    return "\n".join(lines)

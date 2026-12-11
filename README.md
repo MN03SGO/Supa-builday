@@ -21,7 +21,9 @@ cybermirror report reports/web.json
 
 El inspector web realiza una petición GET sin seguir redirecciones y revisa HTTPS, TLS y encabezados. El inspector local revisa permisos básicos, inventario de servicios y actualizaciones APT con índices locales. Usa únicamente objetivos propios o autorizados.
 
-`--fail-on` devuelve 2 al alcanzar la severidad indicada; los errores devuelven 1. Los informes pueden contener información sensible.
+`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`; los resultados van a stdout y los errores o mensajes de progreso a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. Los informes pueden contener información sensible.
+
+Los códigos son 0 para ejecución correcta, 1 cuando se alcanza el umbral `--fail-on` o `diff` encuentra cambios nuevos, 2 para argumentos o comparaciones inválidas y 3 para errores de ejecución, lectura o almacenamiento. En `diff`, `--fail-on any` también devuelve 1 si hay hallazgos persistentes. Los errores tienen prioridad sobre el umbral de severidad.
 
 ## Pruebas
 
