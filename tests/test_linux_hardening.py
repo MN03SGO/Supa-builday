@@ -303,7 +303,7 @@ def test_walk_limits_allowlist_and_symlinks(lab, tmp_path):
     assert items["sys.files.unexpected_suid_sgid"].status == "pass"
     limited = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
                                       max_entries=1).scan("localhost")
-    assert all(item.status == "unknown" and "Límite" in item.detail for item in limited
+    assert all(item.status == "unknown" and "Traversal limit" in item.detail for item in limited
                if item.check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"))
     missing = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=True,
                                       suid_allowlist=tmp_path / "missing").scan("localhost")
@@ -388,7 +388,7 @@ def test_ss_without_process_details_is_reported(lab):
     runner.ss += "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
     item = next(item for item in results if item.check_id == "sys.network.exposed_listeners")
-    assert item.status == "fail" and "proceso no disponible" in item.detail
+    assert item.status == "fail" and "process unavailable" in item.detail
 
 
 def test_unknown_apparmor_does_not_claim_selinux_disabled_means_no_mac(lab):
@@ -507,7 +507,7 @@ def test_missing_audit_and_updates_are_fail_with_explanation(lab):
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
     items = {item.check_id: item for item in results}
     for ident in ("sys.kernel.auditd", "sys.system.automatic_updates"):
-        assert items[ident].status == "fail" and "no está instalado" in items[ident].evidence
+        assert items[ident].status == "fail" and "not installed" in items[ident].evidence
 
 
 def test_audit_permission_failure_stays_unknown(lab):
@@ -536,7 +536,7 @@ def test_fixture_runner_does_not_infer_missing_packages(lab):
     results = SystemSecurityInspector(root=root, profile="standard", privileged=True).scan("localhost")
     for ident in ("sys.kernel.auditd", "sys.system.automatic_updates"):
         item = next(item for item in results if item.check_id == ident)
-        assert item.status == "unknown" and "deshabilitados" in item.evidence
+        assert item.status == "unknown" and "disabled" in item.evidence
 
 
 def test_service_account_exceptions_default_override_and_error(lab, tmp_path):
@@ -560,10 +560,10 @@ def test_mount_noexec_and_inherited_var_tmp_are_explicit(lab):
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
     items = {item.check_id: item for item in results}
     assert all(items[name].severity.value == "low" for name in ("sys.mount.tmp", "sys.mount.var_tmp", "sys.mount.dev_shm"))
-    assert "solo falta noexec" in items["sys.mount.tmp"].evidence
+    assert "only noexec is missing" in items["sys.mount.tmp"].evidence
     var_tmp = items["sys.mount.var_tmp"]
-    assert var_tmp.status == "fail" and "no es un montaje separado" in var_tmp.evidence
-    assert "mount --bind" in var_tmp.remediation and "partición" in var_tmp.remediation
+    assert var_tmp.status == "fail" and "is not a separate mount" in var_tmp.evidence
+    assert "mount --bind" in var_tmp.remediation and "partition" in var_tmp.remediation
 
 
 def test_standard_walk_excludes_user_roots_but_deep_includes_them(lab):
@@ -596,7 +596,7 @@ def test_walk_custom_exclusion_and_limit_names_root(lab):
     limited = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
                                       max_entries=1).scan("localhost")
     item = next(item for item in limited if item.check_id == "sys.files.unexpected_suid_sgid")
-    assert item.status == "unknown" and "raíces incompletas" in item.evidence and "/usr" in item.evidence
+    assert item.status == "unknown" and "incomplete roots" in item.evidence and "/usr" in item.evidence
 
 
 def test_walk_options_validate_and_exclude(lab):
@@ -652,7 +652,7 @@ def test_ssh_algorithm_severity_depends_on_origin(lab):
         return next(item for item in items if item.check_id == "sys.ssh.weak_algorithms")
     default = scan()
     assert default.status == "fail" and default.severity.value == "low"
-    assert "hmac-sha1" in default.evidence and "predeterminado" in default.evidence
+    assert "hmac-sha1" in default.evidence and "default setting" in default.evidence
     put(root, "/etc/ssh/sshd_config", "MACs hmac-sha1,hmac-sha2-256\n")
     explicit = scan()
     assert explicit.status == "fail" and explicit.severity.value == "high" and explicit.finding.severity.value == "high"
@@ -662,7 +662,7 @@ def test_ssh_algorithm_severity_depends_on_origin(lab):
     assert broken.status == "fail" and broken.severity.value == "high" and "group14-sha1" in broken.evidence
     runner.ssh["kexalgorithms"] = "curve25519-sha256"
     unknown = scan()
-    assert unknown.status == "unknown" and "origen" in unknown.evidence
+    assert unknown.status == "unknown" and "provenance" in unknown.evidence
 
 
 def test_ssh_max_auth_tries_low_severity(lab):
@@ -697,9 +697,9 @@ def test_apparmor_counts_enforcing_and_non_enforcing_profiles(lab):
 
 
 @pytest.mark.parametrize("key,word", [
-    ("kernel.kptr_restrict", "diagnóstico"),
-    ("kernel.yama.ptrace_scope", "depuradores"),
-    ("net.ipv4.conf.all.rp_filter", "asimétricas"),
+    ("kernel.kptr_restrict", "diagnostics"),
+    ("kernel.yama.ptrace_scope", "debuggers"),
+    ("net.ipv4.conf.all.rp_filter", "asymmetric"),
     ("fs.suid_dumpable", "systemd-coredump"),
 ])
 def test_kernel_low_severity_includes_tradeoff(lab, key, word):
@@ -756,7 +756,7 @@ def test_sensitive_listener_ports_are_medium_without_process(lab, port):
     item = next(item for item in SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
                 if item.check_id == "sys.network.exposed_listeners")
     assert item.status == "fail" and item.severity.value == "medium"
-    assert f"0.0.0.0:{port} proceso no disponible" in item.evidence and item.confidence == "medium"
+    assert f"0.0.0.0:{port} process unavailable" in item.evidence and item.confidence == "medium"
     assert [args for args, _ in runner.calls if args[0] == "ss"] == [["ss", "-tln"], ["ss", "-tlnp"]]
 
 
@@ -775,9 +775,9 @@ def test_listener_allowlist_ports_processes_and_invalid_file(lab, tmp_path):
     result = item()
     assert result.status == "fail" and result.severity.value == "low" and "nginx" in result.evidence
     allowlist.write_text("port:99999\n")
-    assert item().status == "unknown" and "línea 1" in item().evidence
+    assert item().status == "unknown" and "line 1" in item().evidence
     allowlist.unlink()
-    assert item().status == "unknown" and "lista de escuchas" in item().evidence
+    assert item().status == "unknown" and "listener allowlist" in item().evidence
 
 
 def test_process_allowlist_never_hides_unidentified_listener(lab, tmp_path):
@@ -788,7 +788,7 @@ def test_process_allowlist_never_hides_unidentified_listener(lab, tmp_path):
     item = next(item for item in SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
                                                           listener_allowlist=path).scan("localhost")
                 if item.check_id == "sys.network.exposed_listeners")
-    assert item.status == "fail" and "proceso no disponible" in item.evidence
+    assert item.status == "fail" and "process unavailable" in item.evidence
 
 
 def test_process_allowlist_does_not_hide_partially_unknown_processes(lab, tmp_path):
@@ -809,4 +809,18 @@ def test_process_allowlist_does_not_hide_partially_unknown_processes(lab, tmp_pa
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False,
                                       listener_allowlist=path).scan("localhost")
     item = next(item for item in results if item.check_id == "sys.network.exposed_listeners")
-    assert item.status == "fail" and "otros procesos no disponibles" in item.evidence
+    assert item.status == "fail" and "other processes unavailable" in item.evidence
+
+
+def test_system_messages_are_in_english(lab):
+    root, runner = lab
+    runner.ssh["permitrootlogin"] = "yes"
+    runner.disabled.add("ss")
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    items = {item.check_id: item for item in results}
+    failed = items["sys.ssh.permit_root_login"]
+    assert failed.status == "fail" and failed.finding.title == "SSH permits direct root login"
+    assert "Set PermitRootLogin no" in failed.remediation
+    unknown = items["sys.network.exposed_listeners"]
+    assert unknown.status == "unknown" and "Tool unavailable" in unknown.evidence
+    assert items["sys.accounts.uid_zero"].status == "pass" and "UID 0:" in items["sys.accounts.uid_zero"].evidence

@@ -6,7 +6,7 @@ from cybermirror.core.models import AuditResult, Severity, fingerprint
 
 
 def render(result: AuditResult, output_format: str) -> str:
-    warning = "ADVERTENCIA: no es una auditoría del sistema real"
+    warning = "WARNING: this is not an audit of the real system"
     unknown = [item for item in result.check_results if item.status == "unknown"]
     if output_format == "json":
         return result.model_dump_json(indent=2)
@@ -54,7 +54,7 @@ def render(result: AuditResult, output_format: str) -> str:
                           f"Confidence: {item.confidence}", "", f"Verify: {item.verify}", "",
                           f"References: {', '.join(item.references)}", ""])
         if unknown:
-            lines.extend(["## Comprobaciones desconocidas", ""])
+            lines.extend(["## Unknown checks", ""])
             lines.extend(f"- {item.check_id} ({item.subject}): {item.detail}" for item in unknown)
         return "\n".join(lines).rstrip()
     if output_format != "text":
@@ -78,6 +78,6 @@ def render(result: AuditResult, output_format: str) -> str:
                 if item.references:
                     lines.append(f"    References: {', '.join(item.references)}")
     if unknown:
-        lines.append("\nCOMPROBACIONES DESCONOCIDAS")
+        lines.append("\nUNKNOWN CHECKS")
         lines.extend(f"  - {item.check_id} ({item.subject}): {item.detail}" for item in unknown)
     return "\n".join(lines)

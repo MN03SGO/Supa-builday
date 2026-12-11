@@ -120,4 +120,4 @@ def test_server_stops_connection_error_is_not_a_finding(tmp_path):
     assert any(c["status"] == "persistent" and c["before"]["check_id"] == "web.http_unencrypted"
                for c in result["changes"] if c["before"])
     text = runner.invoke(app, ["diff", "--db", db]).stdout
-    assert "Módulos con error:" in text and "HTTP request failed" in text
+    assert "Modules with errors:" in text and "HTTP request failed" in text
