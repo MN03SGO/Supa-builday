@@ -11,8 +11,6 @@ from pydantic import ValidationError
 from cybermirror import __version__
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity
-from cybermirror.integrations.supabase import SupabaseError, config, get_audit, history, sync
-from cybermirror.integrations import session
 from cybermirror.modules.catalog import BUILTIN_MODULES
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
@@ -61,46 +59,12 @@ def module_info(name: str = typer.Argument(..., help="Module name from modules l
         typer.echo(f"  - {check}")
 
 
-def credentials() -> tuple[str, str]:
-    config()  # Fail before asking for a password if configuration is missing.
-    email = typer.prompt("Supabase email")
-    password = typer.prompt("Supabase password", hide_input=True)
-    return email, password
 
 
-def authentication() -> dict[str, str]:
-    token = session.get_access_token()
-    if token is not None:
-        return {"token": token}
-    email, password = credentials()
-    return {"email": email, "password": password}
 
 
-@app.command()
-def login() -> None:
-    """Sign in once and save tokens in the system keyring."""
-    try:
-        config()
-        session.check_available()
-        email, password = credentials()
-        session.login(email, password)
-        typer.echo("Signed in; session saved in the system keyring.")
-    except SupabaseError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
 
 
-@app.command()
-def logout() -> None:
-    """Sign out of the current Supabase session."""
-    try:
-        if session.logout():
-            typer.echo("Signed out and removed the saved session.")
-        else:
-            typer.echo("No saved session for this project.")
-    except SupabaseError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
 
 
 def check_exit_status(result: AuditResult, fail_on: Optional[Severity]) -> None:
@@ -114,7 +78,7 @@ def check_exit_status(result: AuditResult, fail_on: Optional[Severity]) -> None:
             raise typer.Exit(2)
 
 
-def display_and_export(result: AuditResult, output: Optional[Path], do_sync: bool,
+def display_and_export(result: AuditResult, output: Optional[Path],
                        fail_on: Optional[Severity] = None) -> None:
     typer.echo(f"Target: {result.target}\nFindings: {len(result.findings)} | Module errors: {len(result.errors)}")
     for severity in reversed(list(Severity)):
@@ -137,20 +101,12 @@ def display_and_export(result: AuditResult, output: Optional[Path], do_sync: boo
             typer.echo(f"Could not write report: {exc}", err=True)
             raise typer.Exit(1) from exc
         typer.echo(f"\nReport: {output}")
-    if do_sync:
-        try:
-            sync(result, **authentication())
-            typer.echo("Report synchronized to Supabase.")
-        except SupabaseError as exc:
-            typer.echo(str(exc), err=True)
-            raise typer.Exit(1) from exc
     check_exit_status(result, fail_on)
 
 
 @app.command()
 def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
          output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-         sync_report: bool = typer.Option(False, "--sync", help="Authenticate and upload to Supabase."),
          fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
     """Inspect a single authorized web URL."""
     try:
@@ -159,17 +115,16 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
         raise typer.BadParameter(str(exc), param_hint="URL") from exc
     engine = AuditEngine()
     engine.register(WebSecurityInspector())
-    display_and_export(engine.run(target), output, sync_report, fail_on)
+    display_and_export(engine.run(target), output, fail_on)
 
 
 @app.command()
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-           sync_report: bool = typer.Option(False, "--sync", help="Authenticate and upload to Supabase."),
            fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
     """Inspect security settings on this Linux machine."""
     engine = AuditEngine()
     engine.register(SystemSecurityInspector())
-    display_and_export(engine.run("localhost"), output, sync_report, fail_on)
+    display_and_export(engine.run("localhost"), output, fail_on)
 
 
 def load_report(path: Path) -> AuditResult:
@@ -190,7 +145,7 @@ def report(path: Path = typer.Argument(..., help="Existing CyberMirror JSON repo
            severity: Optional[Severity] = typer.Option(None, "--severity", help="Show only findings of this severity."),
            output_format: ReportFormat = typer.Option(ReportFormat.TEXT, "--format", help="Output as text or JSON."),
            fail_on: Optional[Severity] = typer.Option(None, "--fail-on", help="Exit 2 at or above this severity.")) -> None:
-    """Review a local JSON report without Supabase or a new scan."""
+    """Review a local JSON report without a new scan."""
     result = load_report(path)
     if severity is not None:
         if output_format == ReportFormat.TEXT:
@@ -200,66 +155,15 @@ def report(path: Path = typer.Argument(..., help="Existing CyberMirror JSON repo
         typer.echo(result.model_dump_json(indent=2))
         check_exit_status(result, fail_on)
     else:
-        display_and_export(result, None, False, fail_on)
+        display_and_export(result, None, fail_on)
 
 
-@app.command()
-def upload(report: Path = typer.Argument(..., help="Existing CyberMirror JSON report.")) -> None:
-    """Upload an existing report to Supabase without running a new scan."""
-    result = load_report(report)
-    try:
-        sync(result, **authentication())
-        typer.echo("Report synchronized to Supabase.")
-    except SupabaseError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
 
 
-@app.command()
-def audits() -> None:
-    """List up to 20 of your synchronized audits from Supabase."""
-    try:
-        rows = history(**authentication())
-        if not isinstance(rows, list):
-            raise SupabaseError("Supabase returned an unexpected response")
-        if not rows:
-            typer.echo("No audits found.")
-        for row in rows:
-            report = row.get("report", {})
-            typer.echo(f"{row.get('id')} | {row.get('created_at')} | {report.get('target')} | {len(report.get('findings', []))} findings")
-    except SupabaseError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
 
 
-@app.command()
-def show(audit_id: int = typer.Argument(..., min=1, help="Audit ID from the audits command."),
-         output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save the audit as JSON.")) -> None:
-    """Show or download one of your synchronized audits."""
-    try:
-        result = get_audit(audit_id, **authentication())
-    except SupabaseError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
-    display_and_export(result, output, False)
 
 
-@app.command()
-def web(port: int = typer.Option(8765, "--port", min=1, max=65535, help="Local web interface port.")) -> None:
-    """Launch the local web interface for synchronized audits."""
-    from cybermirror.web.server import create_server
-    try:
-        server = create_server(port)
-    except (SupabaseError, OSError) as exc:
-        typer.echo(f"Could not start the web interface: {exc}", err=True)
-        raise typer.Exit(1) from exc
-    typer.echo(f"CyberMirror Web: http://127.0.0.1:{server.server_port}  (Ctrl+C to stop)")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        typer.echo("\nWeb interface stopped.")
-    finally:
-        server.server_close()
 
 
 if __name__ == "__main__":
