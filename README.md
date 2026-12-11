@@ -1,45 +1,169 @@
 # CyberMirror — Open Source Security Toolkit
 
-*Think like an attacker. Defend like a professional.*
+**Think like an attacker. Defend like a professional.**
 
-CyberMirror es un toolkit defensivo modular para reunir comprobaciones de seguridad y recomendaciones en un formato común. Su primer objetivo es facilitar auditorías pequeñas, reproducibles y autorizadas, sin sustituir Nmap, OWASP ZAP ni otras herramientas especializadas. El Core y la CLI funcionan sin Supabase.
+CyberMirror es un toolkit defensivo y modular para inspeccionar sistemas autorizados, reunir hallazgos y orientar su remediación. Combina un motor y una CLI en Python con una interfaz web para consultar auditorías sincronizadas mediante Supabase.
 
-## Funcionalidades
+El Core funciona sin servicios externos. Supabase es opcional para analizar y exportar informes locales; es necesario para sincronizar informes y utilizar la interfaz web. CyberMirror complementa herramientas especializadas como Nmap, OWASP ZAP y Nuclei: no pretende reemplazarlas.
 
-- Inspector web: una solicitud HTTP GET sin seguir redirecciones; verifica disponibilidad, uso de HTTPS, certificado TLS y presencia de encabezados de seguridad. HTTPS usa además una conexión TLS verificada para consultar la fecha de vencimiento.
-- Inspector local Linux: revisa permisos básicos de `/etc/passwd` y `/etc/shadow`, cuenta servicios activos con systemd y consulta actualizaciones APT usando índices locales, cuando están disponibles. No instala ni modifica nada.
-- Motor con registro explícito de módulos, validación Pydantic, aislamiento de errores y hallazgos normalizados.
-- Informes JSON y sincronización opcional en PostgreSQL de Supabase, con autenticación por contraseña y políticas RLS por usuario. `audits` muestra el historial propio.
-- Interfaz web para iniciar sesión, consultar auditorías sincronizadas, revisar hallazgos y descargar informes JSON.
+> Analiza únicamente sistemas propios o para los que tengas autorización expresa. Los informes pueden contener objetivos y detalles sensibles; protégelos y sincronízalos solo cuando esté permitido.
 
-Analiza únicamente sistemas propios o con autorización expresa. Los informes pueden contener objetivos y detalles sensibles; protégelos y sincronízalos solo si está permitido.
+## Qué incluye
 
-## Requisitos e instalación
+- **Web Security Inspector:** comprueba una URL HTTP/HTTPS mediante una solicitud GET sin seguir redirecciones. Revisa HTTPS, el certificado TLS y la presencia de encabezados de seguridad.
+- **System Security Inspector:** revisa permisos básicos de `/etc/passwd` y `/etc/shadow`, cuenta servicios activos con systemd y consulta actualizaciones APT usando índices locales, cuando están disponibles.
+- **Core modular:** registra módulos explícitamente, valida hallazgos con Pydantic, registra errores y consolida resultados.
+- **CLI:** ejecuta análisis, exporta JSON y permite sincronizar, consultar y descargar auditorías.
+- **Interfaz web:** muestra las auditorías sincronizadas del usuario autenticado, sus hallazgos y recomendaciones; permite descargar el informe JSON.
+- **Supabase:** utiliza Auth, PostgreSQL, la Data API y Row Level Security (RLS) para guardar y aislar los informes por usuario.
 
-Linux y Python 3.10 o posterior. Para el inspector local, systemd y APT son opcionales. Desde la raíz del repositorio:
+## Requisitos
+
+- Linux y Python **3.10 o superior**.
+- Una cuenta y un proyecto Supabase para la sincronización y la interfaz web.
+- Un llavero del sistema compatible y desbloqueado para guardar la sesión de la CLI; si no está disponible, puedes autenticarte en cada operación.
+- Node.js para construir el frontend de Vercel. No se necesita Node.js para ejecutar el servidor web local.
+- `systemd` y APT son opcionales; el inspector local informa cuando no están disponibles.
+
+## Instalación
 
 ```bash
+git clone https://github.com/MN03SGO/Supa-builday.git
+cd Supa-builday
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
 cybermirror --help
 ```
 
-## Uso
+La opción `dev` instala pytest. Para instalar solo las dependencias de ejecución utiliza `python -m pip install -e .`.
+
+## Uso local de la CLI
+
+Los siguientes comandos funcionan sin Supabase:
 
 ```bash
 cybermirror version
 cybermirror info
-cybermirror web  # Abre http://127.0.0.1:8765
-cybermirror scan http://127.0.0.1:8000 --output reports/web.json
-cybermirror scan https://sitio-autorizado.example --output reports/web.json
 cybermirror system --output reports/system.json
-pytest
+cybermirror scan https://sitio-autorizado.example --output reports/web.json
 ```
 
-La CLI muestra los hallazgos por severidad. Un fallo de conexión es un hallazgo y no significa que se hayan realizado las comprobaciones de encabezados. Los errores internos de módulo se registran y producen un código de salida distinto de cero. `--output` crea directorios si hace falta y sobrescribe el archivo indicado.
+Para probar el inspector web sin depender de un sitio externo, inicia un servidor de prueba en una terminal:
 
-Ejemplo de un hallazgo dentro del informe (los identificadores y fechas se generan en cada ejecución):
+```bash
+mkdir -p /tmp/cybermirror-demo
+python3 -m http.server 8000 --bind 127.0.0.1 --directory /tmp/cybermirror-demo
+```
+
+En otra terminal, desde el directorio del proyecto y con el entorno virtual activado:
+
+```bash
+cybermirror scan http://127.0.0.1:8000 --output reports/web.json
+```
+
+Detén el servidor de prueba con **Ctrl+C**. La CLI agrupa los hallazgos por severidad. Un fallo de conexión también es un hallazgo: en ese caso no se revisan los encabezados. Los errores internos de módulo se registran y producen un código de salida distinto de cero. `--output` crea los directorios necesarios y sobrescribe el archivo indicado.
+
+## Configuración de Supabase
+
+1. Crea un proyecto Supabase. Habilita el acceso por correo y contraseña en Auth, crea un usuario confirmado y habilita la Data API para el esquema `public`.
+2. Ejecuta **una sola vez** en el SQL Editor el contenido de [la migración de auditorías](supabase/migrations/20261210000000_audits.sql). Crea `public.audits`, sus permisos y las políticas RLS.
+3. Crea tu configuración local sin sobrescribir una existente:
+
+   ```bash
+   [ -f .env ] || cp .env.example .env
+   ```
+
+4. Edita `.env` con el origen HTTPS y la clave **publishable** del proyecto, o la clave `anon` heredada:
+
+   ```dotenv
+   SUPABASE_URL='https://TU-PROYECTO.supabase.co'
+   SUPABASE_PUBLISHABLE_KEY='TU-CLAVE-PUBLICABLE'
+   ```
+
+No uses claves `secret` ni `service_role` en la aplicación o en Vercel. La clave publishable identifica la aplicación y es visible para el navegador; la identidad del usuario y las políticas RLS restringen el acceso a sus datos. `.env` está ignorado por Git. La CLI lee el archivo del directorio actual sin ejecutarlo; las variables de entorno existentes tienen prioridad.
+
+### Cómo se usan los servicios
+
+| Servicio | Uso en CyberMirror |
+|---|---|
+| Supabase Auth | Autentica al usuario por correo y contraseña y emite los tokens de sesión. |
+| PostgreSQL | Almacena cada informe completo como JSONB en `public.audits`. |
+| RLS | Permite a cada usuario autenticado insertar y leer sus propias auditorías. |
+| Data API | Permite a la CLI y al navegador consultar los informes autorizados. |
+
+No se han implementado organizaciones ni operaciones de actualización o borrado de informes desde la CLI.
+
+### Sesión y sincronización
+
+Para evitar introducir las credenciales en cada comando, inicia sesión una vez:
+
+```bash
+cybermirror login
+```
+
+La CLI solicita correo y contraseña en la terminal y guarda los tokens de acceso y renovación en un llavero del sistema compatible, no la contraseña. Reutiliza la sesión y renueva el acceso cuando es necesario. Si no hay un llavero compatible, omite `login`: la CLI solicitará las credenciales en cada operación.
+
+```bash
+# Analizar y sincronizar un objetivo autorizado.
+cybermirror scan http://127.0.0.1:8000 --output reports/web.json --sync
+
+# Analizar y sincronizar el sistema local.
+cybermirror system --output reports/system.json --sync
+
+# Subir un informe existente sin repetir el análisis.
+cybermirror upload reports/web.json
+
+# Consultar el historial y recuperar un informe.
+cybermirror audits
+cybermirror show 1 --output reports/recuperado.json
+
+# Cerrar la sesión actual.
+cybermirror logout
+```
+
+Sustituye `1` por un ID mostrado por `cybermirror audits`. El historial muestra hasta 20 informes propios. `--sync` y `upload` envían el informe completo, incluidos el objetivo y la evidencia. Si falla `--sync`, el archivo escrito con `--output` sigue disponible.
+
+`logout` intenta revocar la sesión actual en Supabase y elimina los tokens locales; si no puede confirmar la revocación, informa del error. Un token de acceso ya emitido puede seguir siendo válido hasta su vencimiento.
+
+Para verificar RLS en el proyecto, ejecuta [la comprobación RLS](supabase/tests/verify_rls.sql) en el SQL Editor después de sincronizar al menos una auditoría. Simula identidades y revierte la transacción. Esta comprobación no sustituye una prueba completa con dos usuarios reales.
+
+## Interfaz web
+
+Con Supabase configurado, inicia el servidor local:
+
+```bash
+cybermirror web
+```
+
+Abre **http://127.0.0.1:8765** e inicia sesión con tu usuario de Supabase Auth. Para usar otro puerto, ejecuta `cybermirror web --port 9000`. El servidor escucha únicamente en el equipo local; detenlo con **Ctrl+C**.
+
+La interfaz permite ver hasta 20 auditorías sincronizadas, seleccionar una, revisar sus hallazgos y descargar su JSON. Consulta Supabase directamente con el token del usuario y las políticas RLS existentes. La sesión web es independiente de la sesión de la CLI y solo permanece en la memoria de la pestaña; al recargar o cerrarla debes iniciar sesión de nuevo.
+
+La web **no ejecuta análisis**. Primero ejecuta y sincroniza un informe desde la CLI.
+
+## Despliegue del frontend en Vercel
+
+El repositorio incluye `vercel.json` y un build estático para Vercel:
+
+1. Importa el repositorio en Vercel, selecciona la raíz `./` y el preset **Other**.
+2. En **Environment Variables**, agrega `SUPABASE_URL` y `SUPABASE_PUBLISHABLE_KEY` con los valores de tu proyecto. No incluyas contraseñas, claves `secret` ni `service_role`.
+3. Ejecuta el despliegue y abre la URL asignada por Vercel.
+
+El archivo `vercel.json` configura el build `node scripts/build-frontend.mjs` y el directorio de salida `dist`. El build estático admite proyectos alojados en `*.supabase.co`. La URL y la clave publishable se incluyen en la configuración que recibe el navegador; la privacidad de los informes depende de Supabase Auth, los permisos y RLS.
+
+Para comprobar el build localmente con Node.js, carga primero las variables desde tu `.env` y ejecuta:
+
+```bash
+set -a; source .env; set +a
+node scripts/build-frontend.mjs
+```
+
+Esto genera `dist/`; no despliega el sitio. El proyecto y sus variables deben configurarse en Vercel por separado.
+
+## Formato de los informes
+
+El objeto raíz incluye `target`, `started_at`, `completed_at`, `findings` y `errors`. Cada `Finding` incluye identificador, módulo, título, descripción, severidad, objetivo, evidencia, remediación y fecha. Las severidades permitidas son `informational`, `low`, `medium`, `high` y `critical`.
 
 ```json
 {
@@ -55,54 +179,42 @@ Ejemplo de un hallazgo dentro del informe (los identificadores y fechas se gener
 }
 ```
 
-El objeto raíz incluye `target`, `started_at`, `completed_at`, `findings` y `errors`. Las severidades son `informational`, `low`, `medium`, `high` y `critical`.
-
-## Supabase opcional
-
-1. Crea un proyecto propio de Supabase, habilita Auth por correo y contraseña y crea un usuario confirmado. Habilita la Data API para el esquema `public`.
-2. Ejecuta una sola vez en el SQL Editor del proyecto el contenido de [la migración](supabase/migrations/20261210000000_audits.sql). La tabla almacena el informe como JSONB; RLS permite insertar y leer solamente filas del usuario autenticado. No se han implementado organizaciones ni operaciones de actualización o borrado desde la CLI.
-3. Configura el origen HTTPS del proyecto y su clave **publishable** (o `anon` heredada). No uses claves `secret` ni `service_role`:
-
-```bash
-# Si aún no existe, crea el archivo de configuración:
-[ -f .env ] || cp .env.example .env
-# Edita .env con la URL y clave publicable del proyecto.
-cybermirror scan http://127.0.0.1:8000 --output reports/web.json --sync
-cybermirror system --sync
-cybermirror login  # Guarda una sesión en el llavero del sistema.
-cybermirror upload reports/web.json  # Envía un informe existente, sin repetir el análisis.
-cybermirror audits
-cybermirror show 1 --output reports/recuperado.json  # Sustituye 1 por un ID de tu historial.
-cybermirror logout  # Cierra la sesión actual.
-```
-
-El archivo `.env` está ignorado por Git y debe tratarse como configuración local; CyberMirror lee sus valores desde el directorio actual sin ejecutar el archivo. Las variables de entorno tienen prioridad. Sin una sesión guardada, cada operación solicita correo y contraseña en el terminal. `cybermirror login` guarda los tokens de acceso y renovación en un llavero del sistema compatible, nunca la contraseña; las operaciones posteriores reutilizan la sesión y renuevan el acceso cuando sea necesario. `cybermirror logout` intenta revocar la sesión actual y elimina los tokens locales; si no puede confirmar la revocación, informa del error. Los tokens de acceso ya emitidos pueden seguir siendo válidos hasta su vencimiento. Se necesita un llavero compatible y desbloqueado (por ejemplo, Secret Service o KWallet en Linux); si no hay un backend compatible, se puede seguir usando el inicio manual en cada operación. `--sync` envía el informe completo, incluidos objetivo y evidencia. Si falla la sincronización, el archivo creado con `--output` sigue disponible y la CLI devuelve error. `audits` muestra hasta 20 informes propios; `show` permite consultar o descargar uno por su ID. Para verificar las políticas en el proyecto, ejecuta [la comprobación RLS](supabase/tests/verify_rls.sql) en el SQL Editor después de sincronizar al menos una auditoría. La prueba simula identidades y revierte su transacción; no modifica informes. No sustituye una prueba de extremo a extremo con dos usuarios reales.
-
-
-## Interfaz web y Vercel
-
-Para ejecutarla localmente, configura `.env`, ejecuta `cybermirror web` y abre **http://127.0.0.1:8765**. El servidor solo escucha en tu equipo. Inicia sesión en el navegador con tu usuario de Supabase Auth; la sesión web es independiente de la sesión de la CLI y vive únicamente en la memoria de la pestaña. Al recargar o cerrar la pestaña, hay que iniciar sesión otra vez. El navegador consulta los datos directamente con el token del usuario y las políticas RLS existentes.
-
-Para preparar el frontend en Vercel:
-
-1. Importa este repositorio en Vercel, con directorio raíz del proyecto y preset **Other**. `vercel.json` configura el build y la carpeta de salida.
-2. Añade las variables de entorno `SUPABASE_URL` y `SUPABASE_PUBLISHABLE_KEY` con la URL del proyecto y su clave publicable (o `anon` heredada). **No uses la clave secret ni service_role**. El build publica estos dos valores porque el navegador los necesita; el acceso a los informes sigue protegido por Auth y RLS.
-3. Despliega y abre la URL de Vercel. La interfaz muestra solo auditorías ya sincronizadas por la CLI. No ejecuta análisis desde el navegador.
-
-El build estático admite proyectos alojados en `*.supabase.co`. Para probarlo en local, carga las dos variables y ejecuta `node scripts/build-frontend.mjs`; genera los archivos en `dist/`. Requiere Node.js. El despliegue externo requiere configurar tu proyecto y variables en Vercel; no se realiza automáticamente desde la CLI de CyberMirror.
+Este ejemplo representa un hallazgo dentro de `findings`; los identificadores y fechas reales se generan en cada ejecución.
 
 ## Arquitectura
 
-`cybermirror/core` contiene modelos y motor; `modules` implementa los dos inspectores; `cli` presenta resultados y `integrations` encapsula Supabase. Los módulos se registran explícitamente: no se descubre ni ejecuta código externo automáticamente. Cada módulo implementa `name` y `scan(target)`, devolviendo hallazgos o diccionarios validados por el Core. PyYAML se incluye para la futura especificación de módulos, que todavía no se carga ni se ejecuta.
+```text
+cybermirror/
+├── core/          # Motor y modelos independientes de la CLI y Supabase
+├── modules/       # Inspectores web y Linux
+├── cli/           # Comandos y presentación en terminal
+├── integrations/  # Supabase y sesión opcional de la CLI
+└── web/           # Servidor local y frontend estático
+supabase/          # Migración y comprobación RLS
+scripts/           # Build del frontend para Vercel
+tests/             # Pruebas automatizadas
+docs/              # Documentación de arquitectura
+```
+
+Los módulos Python se registran explícitamente y devuelven hallazgos validados por el Core. No se ejecuta código externo automáticamente. PyYAML está incluido para una futura especificación de módulos, que todavía no se carga ni se ejecuta.
+
+## Pruebas
+
+```bash
+pytest -q
+```
+
+Las pruebas usan servidores locales y respuestas simuladas, sin depender de servicios externos. Las pruebas web requieren sockets locales disponibles; la prueba del build de Vercel se omite si Node.js no está instalado.
 
 ## Limitaciones
 
-- La verificación web es puntual y pasiva; no explora rutas, no sigue redirecciones y no comprueba recursos posteriores. URLs con credenciales, parámetros de consulta o fragmentos se rechazan para evitar guardar secretos accidentalmente.
-- Los encabezados se evalúan principalmente por presencia: no se comprueba que su contenido sea seguro o eficaz. Los hallazgos requieren revisión humana; no son prueba de explotación. HSTS solo se evalúa para HTTPS.
-- TLS usa el almacén de confianza del sistema y una segunda conexión; no se evitan errores de certificado. El resultado depende del instante y servidor que responda.
-- Los permisos de archivos son solo una revisión parcial; no se inspeccionan ACL, configuraciones SSH, versiones ni vulnerabilidades. Systemd y APT pueden no estar disponibles, y los índices APT pueden estar desactualizados. No necesita privilegios elevados.
-- No hay cuentas locales, Supabase Storage, sincronización automática, registro de usuarios, MFA, organizaciones ni integración con Nmap/ZAP/Nuclei. La interfaz web no ejecuta análisis y requiere iniciar sesión de nuevo al recargar. El proyecto Supabase y sus políticas deben configurarse por separado.
+- El análisis web es puntual y pasivo: no sigue redirecciones, explora rutas ni realiza pruebas de explotación. Rechaza URLs con credenciales, consultas o fragmentos.
+- Los encabezados se evalúan principalmente por presencia; su contenido y eficacia requieren revisión humana. HSTS solo se evalúa para HTTPS.
+- TLS se verifica sin desactivar la validación. El resultado depende del servidor, del instante y de los certificados de confianza disponibles.
+- La inspección Linux es parcial: no revisa ACL, configuraciones SSH, versiones ni vulnerabilidades. Los índices de APT pueden estar desactualizados.
+- La web no ejecuta análisis, no conserva la sesión al recargar y requiere Supabase. No hay Supabase Storage, sincronización automática, registro de usuarios, MFA ni organizaciones.
+- No están implementados los adaptadores para Nmap, ZAP o Nuclei, ni la carga de módulos mediante YAML.
 
-## Roadmap y contribuciones
+## Roadmap y comunidad
 
-Próximos pasos: ampliar pruebas de aislamiento RLS en una instancia Supabase, mejorar comprobaciones y reportes, definir un esquema YAML seguro, incorporar adaptadores controlados y ampliar la interfaz web. Consulta [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) y [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Licencia MIT.
+Los próximos pasos incluyen ampliar la verificación RLS con usuarios reales, mejorar comprobaciones y reportes, definir un esquema YAML seguro e incorporar adaptadores controlados. Consulta [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) y [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). CyberMirror se distribuye bajo la [licencia MIT](LICENSE).
