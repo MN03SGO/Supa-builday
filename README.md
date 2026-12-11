@@ -72,7 +72,7 @@ https://aplicacion.example:8443/app
 cybermirror scan https://aplicacion.example:8443/app --scope ./scope.txt
 ```
 
-Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un comentario. Un host autoriza ese nombre en cualquier puerto; una URL restringe esquema, puerto y ruta, incluyendo rutas hijas. Las redes CIDR solo coinciden con direcciones IP literales, no con nombres resueltos por DNS. El análisis de `localhost` y de direcciones de loopback no necesita archivo. Para evitar rutas ambiguas se rechazan credenciales en URL, rutas con codificación porcentual y segmentos `.` o `..`. El alcance no demuestra que tengas autorización: debes obtenerla antes de analizar.
+Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un comentario. Un host autoriza ese nombre en cualquier puerto; una URL restringe esquema, puerto y ruta, incluyendo rutas hijas. Las redes CIDR solo coinciden con direcciones IP literales, no con nombres resueltos por DNS. El análisis de `localhost`, de las direcciones IPv4 `127.0.0.0/8` y de la dirección IPv6 `::1` está exento del archivo de alcance. Otras direcciones, como `192.0.2.1`, requieren autorización explícita. Para evitar rutas ambiguas se rechazan credenciales en URL, rutas con codificación porcentual y segmentos `.` o `..`. El alcance no demuestra que tengas autorización: debes obtenerla antes de analizar.
 
 ## Historial y comparación
 

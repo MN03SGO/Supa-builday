@@ -14,10 +14,10 @@ from pydantic import ValidationError
 from cybermirror import __version__
 from cybermirror.core.comparison import compare, history as read_history
 from cybermirror.core.engine import AuditEngine
-from cybermirror.core.models import AuditResult, Severity, local_host_target
+from cybermirror.core.models import AuditResult, Severity, local_host_target, normalize_target
 from cybermirror.core.output import render
 from cybermirror.core.scope import ScopeError
-from cybermirror.core.storage import DuplicateLabelError, save_run
+from cybermirror.core.storage import DuplicateLabelError, database_path, save_run
 from cybermirror.modules.catalog import BUILTIN_MODULES
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
@@ -127,10 +127,33 @@ def save_if_requested(result: AuditResult, db: Optional[Path], no_save: bool, la
             typer.echo(f"Saved run: {run_id}", err=True)
 
 
+def validate_label(target: str, db: Optional[Path], label: Optional[str]) -> None:
+    """Reject duplicate labels before running checks without creating a history file."""
+    if label is None:
+        return
+    if not label.strip() or label.isdecimal():
+        raise typer.BadParameter("Labels must be nonempty and cannot be numeric", param_hint="--label")
+    path = database_path(db)
+    if not path.exists():
+        return
+    try:
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            duplicate = connection.execute("SELECT 1 FROM runs WHERE target = ? AND label = ? LIMIT 1",
+                                           (normalize_target(target), label)).fetchone()
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        typer.echo(f"Could not read history: {exc}", err=True)
+        raise typer.Exit(3) from exc
+    if duplicate:
+        raise typer.BadParameter(f"Label already used for this target: {label}", param_hint="--label")
+
+
 @app.command()
 def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
          output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-         scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file."),
+         scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file; loopback targets are exempt."),
          db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
          no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
          label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -145,6 +168,7 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
         target = validate_url(url)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="URL") from exc
+    validate_label(target, db, label)
     engine = AuditEngine()
     engine.register(WebSecurityInspector())
     try:
@@ -158,7 +182,7 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
 
 @app.command()
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-           scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file."),
+           scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file; local host and loopback targets are exempt."),
            db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
            no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
            label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -169,9 +193,11 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
     """Inspect security settings on this Linux machine."""
     if quiet and verbose:
         raise typer.BadParameter("--quiet and --verbose cannot be combined")
+    target = local_host_target()
+    validate_label(target, db, label)
     engine = AuditEngine()
     engine.register(SystemSecurityInspector())
-    result = engine.run(local_host_target(), scope=scope)
+    result = engine.run(target, scope=scope)
     save_if_requested(result, db, no_save, label, quiet)
     display_and_export(result, output, fail_on, output_format, verbose)
 

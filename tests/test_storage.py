@@ -88,6 +88,20 @@ def test_scan_and_system_duplicate_labels_are_usage_errors(monkeypatch, tmp_path
         assert runner.invoke(app, args).exit_code == 0
         result = runner.invoke(app, args)
         assert result.exit_code == 2 and "Label already used" in result.stderr
+        unsaved = runner.invoke(app, args + ["--no-save"])
+        assert unsaved.exit_code == 2 and "Label already used" in unsaved.stderr
+
+
+def test_duplicate_label_is_rejected_before_scan(monkeypatch, tmp_path):
+    from cybermirror.modules.web_inspector.scanner import WebSecurityInspector
+
+    runner = CliRunner()
+    db = str(tmp_path / "history.db")
+    monkeypatch.setattr(WebSecurityInspector, "scan", lambda self, target: [])
+    args = ["scan", "http://localhost", "--db", db, "--label", "initial"]
+    assert runner.invoke(app, args).exit_code == 0
+    monkeypatch.setattr(WebSecurityInspector, "scan", lambda *args: pytest.fail("A duplicate label must not run a scan"))
+    assert runner.invoke(app, args).exit_code == 2
 
 
 def test_system_history_uses_local_hostname(monkeypatch, tmp_path):

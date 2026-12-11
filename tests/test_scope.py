@@ -1,3 +1,6 @@
+import socket
+
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -61,3 +64,58 @@ def test_scope_default_respects_xdg(monkeypatch, tmp_path):
     scope.parent.mkdir()
     scope.write_text("example.test\n")
     check_scope("https://example.test/")
+
+
+def test_scope_case_default_ports_and_userinfo(tmp_path):
+    scope = tmp_path / "scope.txt"
+    scope.write_text("https://Example.TEST/allowed\nhttp://Other.TEST:80/base\n")
+    for target in ("https://EXAMPLE.test:443/allowed/item", "http://OTHER.test/base", "http://other.test:80/base/"):
+        check_scope(target, scope)
+    for target in ("https://example.test:444/allowed", "http://other.test:81/base",
+                   "https://example.test@evil.test/allowed", "https://user@example.test/allowed",
+                   "https://example.test.evil/allowed"):
+        with pytest.raises(ScopeError):
+            check_scope(target, scope)
+
+
+def test_documentation_address_needs_matching_cidr_or_host(tmp_path):
+    from ipaddress import ip_address
+
+    assert not ip_address("192.0.2.1").is_loopback
+    scope = tmp_path / "scope.txt"
+    scope.write_text("192.0.3.0/24\n")
+    with pytest.raises(ScopeError):
+        check_scope("http://192.0.2.1/", scope)
+    scope.write_text("192.0.2.0/24\n")
+    check_scope("http://192.0.2.1:8000/", scope)
+    scope.write_text("192.0.2.1\n")
+    check_scope("http://192.0.2.1/", scope)
+
+
+def test_loopback_exemption_and_cli_help(tmp_path):
+    missing = tmp_path / "missing"
+    for target in ("http://LOCALHOST:80/", "http://127.0.0.1/", "http://127.255.255.254/", "http://[::1]:80/"):
+        check_scope(target, missing)
+    for command in ("scan", "system"):
+        result = CliRunner().invoke(app, [command, "--help"], color=False)
+        assert result.exit_code == 0 and "loopback" in result.stdout.lower() and "exempt" in result.stdout.lower()
+
+
+@pytest.mark.parametrize("target", ["http://192.0.2.1/", "http://unlisted.example/",
+                                   "http://allowed.example@192.0.2.1/"])
+def test_scope_rejection_precedes_any_network_operation(monkeypatch, tmp_path, target):
+    scope = tmp_path / "scope.txt"
+    scope.write_text("allowed.example\n")
+    called = []
+
+    def no_network(*args, **kwargs):
+        called.append(True)
+        pytest.fail("Scope must be checked before opening a connection or resolving DNS")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    monkeypatch.setattr(httpx, "Client", no_network)
+    result = CliRunner().invoke(app, ["scan", target, "--scope", str(scope), "--db", str(tmp_path / "history.db")])
+    assert result.exit_code in (2, 4), result.output
+    assert not called
+    assert not (tmp_path / "history.db").exists()
