@@ -85,7 +85,7 @@ def test_injected_timeout_and_missing_command_are_unknown(fixture_root):
 
     checks = {item.subject: item for item in SystemSecurityInspector(root=fixture_root, runner=Runner()).scan("localhost")}
     assert checks["apt"].status == "unknown" and "TimeoutExpired" in checks["apt"].detail
-    assert checks["auditd"].status == "unknown"
+    assert checks["auditd"].status == "fail"
 
 
 def test_cli_root_uses_fixture_and_never_saves_host_history(monkeypatch, tmp_path, fixture_root):

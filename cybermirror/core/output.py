@@ -7,10 +7,13 @@ from cybermirror.core.models import AuditResult, Severity, fingerprint
 
 def render(result: AuditResult, output_format: str) -> str:
     warning = "ADVERTENCIA: no es una auditoría del sistema real"
+    unknown = [item for item in result.check_results if item.status == "unknown"]
     if output_format == "json":
         return result.model_dump_json(indent=2)
     if output_format == "jsonl":
         lines = [item.model_dump_json() for item in result.findings]
+        lines.extend(json.dumps({"type": "check_unknown", "target": result.target,
+                                 "check": item.model_dump(mode="json")}, ensure_ascii=False) for item in unknown)
         if result.test_root is not None:
             lines.insert(0, json.dumps({"type": "audit_metadata", "target": result.target,
                                         "test_root": result.test_root, "warning": warning}, ensure_ascii=False))
@@ -31,12 +34,15 @@ def render(result: AuditResult, output_format: str) -> str:
         payload = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
                    "runs": [{"tool": {"driver": {"name": "CyberMirror", "version": __version__,
                                                  "rules": list(rules.values())}}, "results": results}]}
-        if result.test_root is not None:
+        if result.test_root is not None or unknown:
             run = payload["runs"][0]
-            run["properties"] = {"test_root": result.test_root, "target": result.target}
+            notifications = [{"level": "warning", "message": {"text": f"{item.check_id} ({item.subject}): {item.detail}"}}
+                             for item in unknown]
+            if result.test_root is not None:
+                notifications.insert(0, {"level": "warning", "message": {"text": warning}})
+                run["properties"] = {"test_root": result.test_root, "target": result.target}
             success = not result.errors and all(module.status != "error" for module in result.module_runs)
-            run["invocations"] = [{"executionSuccessful": success, "toolExecutionNotifications": [
-                {"level": "warning", "message": {"text": warning}}]}]
+            run["invocations"] = [{"executionSuccessful": success, "toolExecutionNotifications": notifications}]
         return json.dumps(payload, ensure_ascii=False, indent=2)
     if output_format == "md":
         lines = ["# CyberMirror audit", "", f"Target: `{result.target}`", ""]
@@ -47,6 +53,9 @@ def render(result: AuditResult, output_format: str) -> str:
                           f"Evidence: {item.evidence}", "", f"Remediation: {item.remediation}", "",
                           f"Confidence: {item.confidence}", "", f"Verify: {item.verify}", "",
                           f"References: {', '.join(item.references)}", ""])
+        if unknown:
+            lines.extend(["## Comprobaciones desconocidas", ""])
+            lines.extend(f"- {item.check_id} ({item.subject}): {item.detail}" for item in unknown)
         return "\n".join(lines).rstrip()
     if output_format != "text":
         raise ValueError(f"Unsupported format: {output_format}")
@@ -68,4 +77,7 @@ def render(result: AuditResult, output_format: str) -> str:
                 lines.append(f"    Confidence: {item.confidence}")
                 if item.references:
                     lines.append(f"    References: {', '.join(item.references)}")
+    if unknown:
+        lines.append("\nCOMPROBACIONES DESCONOCIDAS")
+        lines.extend(f"  - {item.check_id} ({item.subject}): {item.detail}" for item in unknown)
     return "\n".join(lines)

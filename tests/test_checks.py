@@ -53,10 +53,11 @@ def test_only_failures_are_rendered_as_findings(tmp_path, fmt):
     path.write_text(report.model_dump_json())
     result = CliRunner().invoke(app, ["report", str(path), "--format", fmt])
     assert result.exit_code == 0
-    assert "SECRET_PASS_MARKER" not in result.stdout and "SECRET_UNKNOWN_MARKER" not in result.stdout
+    assert "SECRET_PASS_MARKER" not in result.stdout and "SECRET_UNKNOWN_MARKER" in result.stdout
     assert "Failure marker" in result.stdout or '"ruleId": "fail.check"' in result.stdout
     if fmt == "jsonl":
-        assert len([json.loads(line) for line in result.stdout.splitlines()]) == 1
+        records = [json.loads(line) for line in result.stdout.splitlines()]
+        assert len(records) == 2 and records[1]["type"] == "check_unknown"
 
 
 def test_system_permissions_use_same_identity_for_pass_fail_and_unknown(monkeypatch, tmp_path):
