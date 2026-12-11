@@ -183,6 +183,7 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
 @app.command()
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
            scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file; local host and loopback targets are exempt."),
+           root: Optional[Path] = typer.Option(None, "--root", help="Test fixture root; host commands and history saving are disabled."),
            db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
            no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
            label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -193,10 +194,20 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
     """Inspect security settings on this Linux machine."""
     if quiet and verbose:
         raise typer.BadParameter("--quiet and --verbose cannot be combined")
+    if root is not None:
+        if label is not None:
+            raise typer.BadParameter("--label cannot be used with a test root", param_hint="--label")
+        no_save = True
+        if not quiet:
+            typer.echo("Test root: host commands and history saving are disabled.", err=True)
+    try:
+        inspector = SystemSecurityInspector(root=root)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--root") from exc
     target = local_host_target()
     validate_label(target, db, label)
     engine = AuditEngine()
-    engine.register(SystemSecurityInspector())
+    engine.register(inspector)
     result = engine.run(target, scope=scope)
     save_if_requested(result, db, no_save, label, quiet)
     display_and_export(result, output, fail_on, output_format, verbose)
