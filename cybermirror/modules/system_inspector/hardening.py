@@ -111,6 +111,20 @@ class Context:
             raise Unknown(f"{args[0]} exited with code {proc.returncode}")
         return proc.stdout
 
+    def cached_command(self, args):
+        if not hasattr(self, "_command_cache"):
+            self._command_cache = {}
+        key = tuple(args)
+        if key not in self._command_cache:
+            try:
+                self._command_cache[key] = self.command(args)
+            except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+                self._command_cache[key] = exc
+        value = self._command_cache[key]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
     @property
     def ssh(self):
         if not hasattr(self, "_ssh_cached"):
@@ -720,6 +734,117 @@ NETWORK_RULES = (
 )
 
 
+def _ports_from_spec(value):
+    ports = set()
+    for part in value.split(","):
+        bounds = part.strip().split(":")
+        if len(bounds) not in (1, 2) or any(not number.isdecimal() for number in bounds):
+            raise Unknown(f"Cannot interpret firewall port specification: {value}")
+        start, end = int(bounds[0]), int(bounds[-1])
+        if not 1 <= start <= end <= 65535:
+            raise Unknown(f"Invalid firewall port specification: {value}")
+        ports.update(range(start, end + 1))
+    return ports
+
+
+def _ufw_inbound_policy(text):
+    state = re.search(r"(?im)^status:\s*(active|inactive)\s*$", text)
+    if not state:
+        raise Unknown("Cannot interpret UFW status")
+    if state.group(1).lower() == "inactive":
+        return "inactive", set(), False
+    policy = re.search(r"(?im)^default:\s*(deny|reject|allow)\s*\(incoming\)", text)
+    if not policy:
+        raise Unknown("Cannot determine the default UFW inbound policy")
+    if policy.group(1).lower() == "allow":
+        return "allow", set(), True
+    ports, allow_all = set(), False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or re.match(r"(?i)^(status:|logging:|default:|new profiles:|to\s+action\s+from|[-\s]+$)", line):
+            continue
+        line = re.sub(r"^\[\s*\d+\]\s*", "", line)
+        match = re.match(r"(?i)^(.*?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT))?\s+.+$", line)
+        if not match:
+            raise Unknown(f"Cannot interpret UFW rule: {line}")
+        target, action, direction = match.group(1).strip(), match.group(2).lower(), (match.group(3) or "in").lower()
+        if direction == "out" or action in ("deny", "reject"):
+            continue
+        target = re.sub(r"\s+\(v6\)$", "", target, flags=re.I)
+        if target.lower() in ("anywhere", "any"):
+            allow_all = True
+            continue
+        parsed = re.fullmatch(r"(\d+(?:[:,]\d+)*)(?:/(tcp|udp))?", target, re.I)
+        if not parsed:
+            raise Unknown(f"Cannot map UFW allow rule to a TCP port: {target}")
+        if (parsed.group(2) or "tcp").lower() == "tcp":
+            ports.update(_ports_from_spec(parsed.group(1)))
+    return "deny", ports, allow_all
+
+
+def _iptables_inbound_policy(text):
+    if not re.search(r"(?m)^-P INPUT (DROP|REJECT)\s*$", text):
+        return "not-deny", set(), False
+    ports, allow_all = set(), False
+    for line in text.splitlines():
+        if not line.startswith("-A INPUT "):
+            continue
+        tokens = shlex.split(line)
+        if "-j" not in tokens:
+            raise Unknown("Cannot interpret iptables INPUT rule without a verdict")
+        index = tokens.index("-j")
+        if index + 1 >= len(tokens):
+            raise Unknown("Cannot interpret iptables INPUT verdict")
+        verdict = tokens[index + 1].upper()
+        if verdict in ("DROP", "REJECT", "RETURN", "LOG", "NFLOG"):
+            continue
+        if verdict != "ACCEPT":
+            raise Unknown("Cannot resolve an iptables INPUT jump")
+        if "!" in tokens:
+            allow_all = True
+            continue
+        protocol = tokens[tokens.index("-p") + 1].lower() if "-p" in tokens and tokens.index("-p") + 1 < len(tokens) else "all"
+        if protocol == "udp":
+            continue
+        if protocol not in ("tcp", "all"):
+            raise Unknown("Cannot interpret an iptables allow protocol")
+        option = next((name for name in ("--dport", "--destination-port", "--dports") if name in tokens), None)
+        if option is None:
+            allow_all = True
+        else:
+            index = tokens.index(option)
+            if index + 1 >= len(tokens):
+                raise Unknown("Cannot interpret an iptables allow port")
+            ports.update(_ports_from_spec(tokens[index + 1]))
+    return "deny", ports, allow_all
+
+
+def _firewall_reachability(ctx):
+    if not ctx.privileged:
+        return "unknown", set(), False, False, "Firewall status unavailable without root privileges"
+    try:
+        if ctx.inspector.runner.which("ufw"):
+            state, ports, allow_all = _ufw_inbound_policy(ctx.cached_command(["ufw", "status", "verbose"]))
+            ipv6 = False
+            if state == "deny":
+                try:
+                    settings = ctx.read("/etc/default/ufw")
+                    ipv6 = bool(re.search(r"(?im)^\s*IPV6\s*=\s*[\"']?yes[\"']?\s*(?:#.*)?$", settings))
+                except (OSError, UnicodeError, Unknown):
+                    pass
+            return state, ports, allow_all, ipv6, f"UFW inbound policy: {state}"
+        if ctx.inspector.runner.which("nft"):
+            text = ctx.cached_command(["nft", "list", "ruleset"])
+            if re.search(r"hook\s+input\b[^\n}]*\bpolicy\s+drop\b", text, re.I):
+                raise Unknown("Cannot establish the address family and effective nftables rules")
+        if ctx.inspector.runner.which("iptables"):
+            state, ports, allow_all = _iptables_inbound_policy(ctx.cached_command(["iptables", "-S"]))
+            return state, ports, allow_all, False, f"iptables INPUT policy: {state}"
+        raise Unknown("No supported firewall policy could be read")
+    except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired, ValueError) as exc:
+        return "unknown", set(), False, False, f"Firewall status or rules unavailable: {exc}"
+
+
 def exposed_listeners(ctx):
     text = ctx.command(["ss", "-tln"])
     if not text.strip():
@@ -773,7 +898,7 @@ def exposed_listeners(ctx):
                     missing_processes.add((host, port))
         except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired):
             pass  # Process details are optional when permissions or the tool do not allow them.
-    exposed, sensitive, inferred = [], False, False
+    exposed = []
     for host, port, names in rows:
         names = names or extra.get((host, port), set())
         if port in ports or (names and names.issubset(allowed_processes) and (host, port) not in missing_processes):
@@ -782,15 +907,31 @@ def exposed_listeners(ctx):
         process_text = ", ".join(sorted(names)) if names else "process unavailable"
         if names and (host, port) in missing_processes:
             process_text += ", other processes unavailable"
-        exposed.append(f"{display} {process_text}")
         by_process = bool(names.intersection(SENSITIVE_PROCESSES))
         by_port = port in SENSITIVE_PORTS or 5900 <= port <= 5999
-        sensitive |= by_process or by_port
-        inferred |= by_port and not by_process
+        exposed.append((host, display, process_text, port, by_process, by_port))
     if not exposed:
         return "pass", "No non-exempt exposed listeners"
-    return ("fail", "Exposed listeners:\n" + "\n".join(sorted(set(exposed))),
-            "medium" if sensitive and inferred else "high", None, "medium" if sensitive else "low")
+    state, firewall_ports, allow_all, ipv6, firewall_note = _firewall_reachability(ctx)
+    lines, sensitive, inferred, filtered = [], False, False, False
+    ipv6_unverified = False
+    for host, display, process_text, port, by_process, by_port in exposed:
+        ipv6_unverified |= state == "deny" and host != "0.0.0.0" and not ipv6
+        blocked_by_default = (state == "deny" and not allow_all and port not in firewall_ports
+                              and (host == "0.0.0.0" or ipv6))
+        if blocked_by_default:
+            filtered = True
+            lines.append(f"{display} {process_text} — listening but not reachable from the network by default")
+        else:
+            sensitive |= by_process or by_port
+            inferred |= by_port and not by_process
+            lines.append(f"{display} {process_text}")
+    if state != "deny":
+        lines.append(firewall_note)
+    if ipv6_unverified:
+        lines.append("IPv6 firewall coverage could not be verified")
+    return ("fail", "Exposed listeners:\n" + "\n".join(sorted(set(lines))),
+            "medium" if filtered or inferred else "high", None, "medium" if sensitive else "low")
 
 
 def firewall(ctx):
@@ -798,8 +939,8 @@ def firewall(ctx):
     checked = set()
     if ctx.inspector.runner.which("ufw"):
         try:
-            text = ctx.command(["ufw", "status", "verbose"])
-        except (Unknown, OSError, subprocess.TimeoutExpired) as exc:
+            text = ctx.cached_command(["ufw", "status", "verbose"])
+        except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
             text = ""
             uncertainty.append(f"ufw: {exc}")
         match = re.search(r"(?im)^status:\s*(active|inactive)\s*$", text)
@@ -814,8 +955,8 @@ def firewall(ctx):
             uncertainty.append("Cannot interpret the ufw status")
     if ctx.inspector.runner.which("nft"):
         try:
-            text = ctx.command(["nft", "list", "ruleset"])
-        except (Unknown, OSError, subprocess.TimeoutExpired) as exc:
+            text = ctx.cached_command(["nft", "list", "ruleset"])
+        except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
             text = None
             uncertainty.append(f"nft: {exc}")
         if text is None:
@@ -829,8 +970,8 @@ def firewall(ctx):
             uncertainty.append("Cannot establish a restrictive nftables inbound policy")
     if ctx.inspector.runner.which("iptables"):
         try:
-            text = ctx.command(["iptables", "-S"])
-        except (Unknown, OSError, subprocess.TimeoutExpired) as exc:
+            text = ctx.cached_command(["iptables", "-S"])
+        except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
             text = None
             uncertainty.append(f"iptables: {exc}")
         if text is None:

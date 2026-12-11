@@ -1030,3 +1030,89 @@ def test_incomplete_failure_note_survives_output_and_storage(lab, monkeypatch, t
         assert "fixture blocked" in json.loads(data)["note"]
     finally:
         db.close()
+
+
+def _listener_result(root, runner):
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    return next(item for item in results if item.check_id == "sys.network.exposed_listeners")
+
+
+def test_firewall_deny_lowers_unallowed_listener_severity(lab):
+    root, runner = lab
+    runner.ss += 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=8,fd=1))\n'
+    result = _listener_result(root, runner)
+    assert result.status == "fail" and result.severity.value == "low"
+    assert "0.0.0.0:22 sshd — listening but not reachable from the network by default" in result.evidence
+    assert sum(args == ["ufw", "status", "verbose"] for args, _ in runner.calls) == 1
+
+
+def test_firewall_explicit_allow_preserves_sensitive_severity(lab):
+    root, runner = lab
+    put(root, "/etc/default/ufw", "IPV6=yes\n")
+    runner.ss += ('LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=8,fd=1))\n'
+                  'LISTEN 0 128 [::]:5432 [::]:* users:(("postgres",pid=9,fd=2))\n')
+    runner.ufw += "\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW IN    Anywhere\n"
+    result = _listener_result(root, runner)
+    assert result.status == "fail" and result.severity.value == "medium"
+    lines = result.evidence.splitlines()
+    assert any("[::]:5432 postgres — listening but not reachable" in line for line in lines)
+    assert any("0.0.0.0:22 sshd" in line and "not reachable" not in line for line in lines)
+
+
+def test_firewall_does_not_assume_ipv6_coverage(lab):
+    root, runner = lab
+    put(root, "/etc/default/ufw", "IPV6=no\n")
+    runner.ss += "LISTEN 0 128 [::]:22 [::]:*\n"
+    result = _listener_result(root, runner)
+    assert result.severity.value == "medium"
+    assert "IPv6 firewall coverage could not be verified" in result.evidence
+    assert "not reachable" not in result.evidence
+
+
+def test_firewall_inactive_does_not_lower_listener_severity(lab):
+    root, runner = lab
+    runner.ufw = "Status: inactive\n"
+    runner.ss += "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"
+    result = _listener_result(root, runner)
+    assert result.severity.value == "medium" and "UFW inbound policy: inactive" in result.evidence
+    assert "not reachable" not in result.evidence
+
+
+def test_unreadable_firewall_does_not_lower_listener_severity(lab):
+    root, runner = lab
+    runner.ss += "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"
+    original = runner.run
+    def inaccessible(args, *, timeout):
+        if args[0] == "ufw":
+            raise PermissionError("fixture firewall denied")
+        return original(args, timeout=timeout)
+    runner.run = inaccessible
+    result = _listener_result(root, runner)
+    assert result.severity.value == "medium" and "fixture firewall denied" in result.evidence
+    assert "not reachable" not in result.evidence
+
+
+def test_unmappable_ufw_allow_rule_does_not_assume_block(lab):
+    root, runner = lab
+    runner.ss += "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"
+    runner.ufw += "\nOpenSSH                    ALLOW IN    Anywhere\n"
+    result = _listener_result(root, runner)
+    assert result.severity.value == "medium" and "Cannot map UFW allow rule" in result.evidence
+    assert "not reachable" not in result.evidence
+
+
+def test_iptables_drop_recognizes_explicit_allow(lab):
+    root, runner = lab
+    runner.disabled.update(("ufw", "nft"))
+    runner.ss += ('LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n'
+                  'LISTEN 0 128 0.0.0.0:5432 0.0.0.0:*\n')
+    original = runner.run
+    def iptables(args, *, timeout):
+        if args[0] == "iptables":
+            return subprocess.CompletedProcess(args, 0, "-P INPUT DROP\n-A INPUT -p tcp --dport 22 -j ACCEPT\n", "")
+        return original(args, timeout=timeout)
+    runner.run = iptables
+    result = _listener_result(root, runner)
+    assert result.severity.value == "medium"
+    assert any("5432" in line and "not reachable" in line for line in result.evidence.splitlines())
+    assert any(":22 " in line and "not reachable" not in line for line in result.evidence.splitlines())
