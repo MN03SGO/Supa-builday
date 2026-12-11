@@ -247,7 +247,7 @@ def diff(a: Optional[str] = typer.Argument(None), b: Optional[str] = typer.Argum
             for module in result["module_errors"]:
                 typer.echo(f"  - {module['module']}: {module['error'] or 'Error sin detalle'}")
     statuses = {change["status"] for change in result["changes"]}
-    if "new" in statuses or (fail_on == DiffFailOn.ANY and "persistent" in statuses):
+    if statuses.intersection({"new", "regression"}) or (fail_on == DiffFailOn.ANY and "persistent" in statuses):
         raise typer.Exit(1)
 
 

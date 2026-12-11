@@ -37,6 +37,25 @@ def test_scan_to_diff_without_network(monkeypatch, tmp_path):
                for item in changes)
 
 
+def test_header_regression_is_detected(monkeypatch, tmp_path):
+    from cybermirror.modules.web_inspector import scanner
+
+    headers = {"Content-Security-Policy": "frame-ancestors 'none'"}
+    real_client = httpx.Client
+    monkeypatch.setattr(scanner.httpx, "Client", lambda **kwargs: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, headers=headers)), **kwargs))
+    db = str(tmp_path / "history.db")
+    args = ["scan", "http://localhost", "--db", db]
+    runner = CliRunner()
+    assert runner.invoke(app, args).exit_code == 0
+    headers.clear()
+    assert runner.invoke(app, args).exit_code == 0
+    result = runner.invoke(app, ["diff", "--db", db, "--format", "json"])
+    assert result.exit_code == 1
+    assert any(row["status"] == "regression" and row["after"]["check_id"] == "web.content_security_policy_missing"
+               for row in json.loads(result.stdout)["changes"] if row["after"])
+
+
 def test_partial_scan_reports_error_and_does_not_claim_resolution(monkeypatch, tmp_path):
     from cybermirror.modules.web_inspector import scanner
 

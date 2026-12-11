@@ -66,23 +66,40 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
             rows = db.execute("SELECT * FROM findings WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
             return {row["fingerprint"]: dict(row) for row in rows}
 
+        def checks(run_id):
+            rows = db.execute("SELECT * FROM check_results WHERE run_id = ?", (run_id,)).fetchall()
+            return {row["fingerprint"]: dict(row) for row in rows}
+
         first, second = findings(a["id"]), findings(b["id"])
+        first_checks, second_checks = checks(a["id"]), checks(b["id"])
         module_rows = db.execute("SELECT module, status, error FROM module_runs WHERE run_id = ?", (b["id"],)).fetchall()
-        statuses = {row["module"]: row["status"] for row in module_rows}
         module_errors = [dict(row) for row in module_rows if row["status"] == "error"]
         changes = []
-        for fp in sorted(first.keys() | second.keys()):
+        for fp in sorted(first_checks.keys() | second_checks.keys()):
+            before_check, after_check = first_checks.get(fp), second_checks.get(fp)
+            old_status = before_check["status"] if before_check else None
+            new_status = after_check["status"] if after_check else None
+            if old_status != "fail" and new_status != "fail":
+                continue
             before, after = first.get(fp), second.get(fp)
-            if before is None:
-                status = "new"
-            elif after is not None:
+            if old_status == "fail" and new_status == "fail":
                 status = "persistent"
+            elif old_status == "fail" and new_status == "pass":
+                status = "resolved"
+            elif old_status == "fail":
+                status = "unknown"
+            elif old_status == "pass" and new_status == "fail":
+                status = "regression"
             else:
-                status = "resolved" if statuses.get(before["module"]) == "ok" else "unknown"
+                status = "new"
+            # Legacy informational findings may share the identity of a passing check.
+            before = before if old_status == "fail" else None
+            after = after if new_status == "fail" else None
             for row in (before, after):
                 if row is not None:
                     row["data"] = json.loads(row["data"])
             changes.append({"status": status, "fingerprint": fp, "before": before, "after": after,
+                            "before_check": before_check, "after_check": after_check,
                             "severity_changed": bool(before and after and before["severity"] != after["severity"])})
         return {"target": a["target"], "older": dict(a), "newer": dict(b), "changes": changes,
                 "module_errors": module_errors}

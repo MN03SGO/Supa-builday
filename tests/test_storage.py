@@ -24,7 +24,7 @@ def test_storage_saves_private_versioned_transaction(tmp_path):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     db = connect(path)
     try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert tuple(db.execute("SELECT target, label FROM runs WHERE id = ?", (run_id,)).fetchone()) == ("https://example.test", "baseline")
         assert db.execute("SELECT count(*) FROM findings").fetchone()[0] == 1

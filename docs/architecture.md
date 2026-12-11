@@ -7,9 +7,9 @@ CyberMirror es una CLI Python para Linux. El núcleo registra explícitamente lo
 - `cybermirror/cli`: comandos, opciones, códigos de salida y presentación.
 - `cybermirror/core/engine.py`: registro, control previo del alcance, ejecución y estado de módulos.
 - `cybermirror/core/scope.py`: reglas para hosts, URL base y CIDR; falla de forma cerrada para objetivos remotos fuera de alcance.
-- `cybermirror/core/models.py`: informe, hallazgos, versión de esquema y huellas estables. La huella SHA-256 usa módulo, identificador de comprobación, objetivo normalizado y elemento revisado, sin detalles que puedan cambiar como evidencia o severidad.
-- `cybermirror/core/storage.py`: historial SQLite local, transacciones, claves foráneas y versión de base de datos con `PRAGMA user_version`.
-- `cybermirror/core/comparison.py`: comparación por huella; los hallazgos que no pudieron revisarse en la ejecución nueva se clasifican como desconocidos.
+- `cybermirror/core/models.py`: informe, hallazgos y resultados de comprobación `pass`, `fail` o `unknown`. La huella SHA-256 usa módulo, identificador de comprobación, objetivo normalizado y elemento revisado, sin detalles que puedan cambiar como evidencia o severidad.
+- `cybermirror/core/storage.py`: historial SQLite local, transacciones, claves foráneas y migración de la base de datos a `PRAGMA user_version = 2`.
+- `cybermirror/core/comparison.py`: comparación por huella y estado explícito; un fallo no se considera resuelto sin un resultado `pass` posterior.
 - `cybermirror/core/output.py`: formatos de informes para terminal y herramientas externas.
 - `cybermirror/modules`: inspectores web y Linux, con un catálogo explícito.
 
