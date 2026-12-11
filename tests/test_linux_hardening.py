@@ -520,3 +520,30 @@ def test_fixture_runner_does_not_infer_missing_packages(lab):
     for ident in ("sys.kernel.auditd", "sys.system.automatic_updates"):
         item = next(item for item in results if item.check_id == ident)
         assert item.status == "unknown" and "deshabilitados" in item.evidence
+
+
+def test_service_account_exceptions_default_override_and_error(lab, tmp_path):
+    root, runner = lab
+    with (root / "etc/passwd").open("a") as stream:
+        stream.write("postgres:x:110:110:database:/var/lib/postgresql:/bin/bash\n")
+    def result(path=None):
+        checks = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=False,
+                                         service_allowlist=path).scan("localhost")
+        return next(item for item in checks if item.check_id == "sys.accounts.service_shells")
+    assert result().status == "pass" and "postgres" in result().evidence
+    allowlist = tmp_path / "service-accounts.txt"
+    allowlist.write_text("# sin excepciones\n")
+    assert result(allowlist).status == "fail" and "postgres" in result(allowlist).evidence
+    assert result(tmp_path / "missing").status == "unknown"
+
+
+def test_mount_noexec_and_inherited_var_tmp_are_explicit(lab):
+    root, runner = lab
+    put(root, "/proc/mounts", "/dev/sda / ext4 rw,nodev,nosuid 0 0\n")
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
+    items = {item.check_id: item for item in results}
+    assert all(items[name].severity.value == "low" for name in ("sys.mount.tmp", "sys.mount.var_tmp", "sys.mount.dev_shm"))
+    assert "solo falta noexec" in items["sys.mount.tmp"].evidence
+    var_tmp = items["sys.mount.var_tmp"]
+    assert var_tmp.status == "fail" and "no es un montaje separado" in var_tmp.evidence
+    assert "mount --bind" in var_tmp.remediation and "partición" in var_tmp.remediation

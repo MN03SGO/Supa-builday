@@ -21,6 +21,7 @@ DEFAULT_SUID = frozenset({
     "/usr/bin/chsh", "/usr/bin/chfn", "/usr/bin/gpasswd", "/usr/bin/newgrp",
     "/usr/lib/openssh/ssh-keysign", "/usr/lib/dbus-1.0/dbus-daemon-launch-helper",
 })
+DEFAULT_SERVICE_ACCOUNTS = frozenset({"postgres", "sync", "shutdown", "halt"})
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "glusterfs", "fuse.sshfs", "sshfs"}
 
 
@@ -42,10 +43,10 @@ class Rule:
     profile: str = "basic"
 
 
-def outcome(rule, target, status, evidence, confidence=None):
+def outcome(rule, target, status, evidence, confidence=None, remediation=None):
     return check(MODULE, target, rule.check_id, rule.subject, status,
                  title=rule.description, description=rule.description, severity=rule.severity,
-                 evidence=evidence, detail=evidence, remediation=rule.remediation,
+                 evidence=evidence, detail=evidence, remediation=remediation or rule.remediation,
                  confidence=confidence or rule.confidence, verify=rule.verify, references=rule.references)
 
 
@@ -57,18 +58,21 @@ def evaluate(rule, target, context, function):
         return outcome(rule, target, "unknown", "Se requieren privilegios de root")
     try:
         status, evidence, *confidence = function()
-        return outcome(rule, target, status, evidence, confidence[0] if confidence else None)
+        return outcome(rule, target, status, evidence, confidence[0] if confidence else None,
+                       confidence[1] if len(confidence) > 1 else None)
     except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
         return outcome(rule, target, "unknown", f"{type(exc).__name__}: {exc}")
 
 
 class Context:
-    def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0):
+    def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
+                 service_allowlist=None):
         self.inspector = inspector
         self.privileged = privileged
         self.allowlist = suid_allowlist
         self.max_entries = max_entries
         self.max_seconds = max_seconds
+        self.service_allowlist = service_allowlist
 
     def read(self, path):
         with self.inspector._path(path).open("r", encoding="utf-8") as stream:
@@ -448,10 +452,27 @@ def service_shells(ctx):
         if not match:
             raise Unknown("No se pudo determinar UID_MIN en /etc/login.defs")
         minimum = int(match.group(1))
-    bad = [row[0] for row in ctx.accounts if 0 < int(row[2]) < minimum
+    exceptions = DEFAULT_SERVICE_ACCOUNTS
+    if ctx.service_allowlist is not None:
+        try:
+            with Path(ctx.service_allowlist).open("r", encoding="utf-8") as stream:
+                text = stream.read(1024 * 1024 + 1)
+            if len(text) > 1024 * 1024:
+                raise Unknown("Lista de cuentas de servicio demasiado grande")
+            exceptions = set()
+            for line in text.splitlines():
+                name = line.split("#", 1)[0].strip()
+                if name:
+                    if not re.fullmatch(r"[a-z_][a-z0-9_.-]*\$?", name):
+                        raise Unknown("Cuenta inválida en la lista de excepciones")
+                    exceptions.add(name)
+        except (OSError, UnicodeError) as exc:
+            raise Unknown(f"No se pudo leer la lista de cuentas de servicio: {exc}") from exc
+    bad = [row[0] for row in ctx.accounts if 0 < int(row[2]) < minimum and row[0] not in exceptions
            and row[6] not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false",
                               "/bin/sync", "/usr/bin/sync", "/sbin/halt", "/sbin/shutdown", "")]
-    return ("fail" if bad else "pass", f"UID 1–{minimum - 1} con shell interactiva: " + (", ".join(bad) if bad else "ninguna"))
+    return ("fail" if bad else "pass", f"UID 1–{minimum - 1} con shell interactiva: " + (", ".join(bad) if bad else "ninguna")
+            + "; excepciones: " + (", ".join(sorted(exceptions)) or "ninguna"))
 
 
 def sudo_nopasswd(ctx):
@@ -585,7 +606,7 @@ def sysctl_value(ctx, key):
 
 
 MOUNT_RULES = tuple(
-    Rule("sys.mount." + name, path, "medium", "high", f"Opciones de montaje insuficientes para {path}",
+    Rule("sys.mount." + name, path, "low", "high", f"Opciones de montaje insuficientes para {path}",
          f"Configure nodev,nosuid,noexec para {path} en /etc/fstab y remonte según su procedimiento.",
          f"findmnt -no TARGET,OPTIONS --target {path}", CIS, False, "standard")
     for name, path in (("tmp", "/tmp"), ("var_tmp", "/var/tmp"), ("dev_shm", "/dev/shm"))
@@ -599,7 +620,15 @@ def mount_options(ctx, target):
         raise Unknown(f"No se encontró un montaje efectivo para {target}")
     path, _kind, options = max(reversed(matches), key=lambda row: len(row[0]))
     missing = {"nodev", "nosuid", "noexec"} - options
-    return ("fail" if missing else "pass", f"{target}: montaje {path}; opciones {','.join(sorted(options))}; faltan {','.join(sorted(missing)) or 'ninguna'}")
+    note = "; solo falta noexec" if missing == {"noexec"} else ""
+    if target == "/var/tmp" and path != target:
+        note += "; /var/tmp no es un montaje separado"
+        remediation = ("Cree un montaje bind para /var/tmp con sudo mount --bind /var/tmp /var/tmp y "
+                       "sudo mount -o remount,bind,nodev,nosuid,noexec /var/tmp, o use una partición propia; "
+                       "configure la opción persistente en /etc/fstab.")
+        return ("fail" if missing else "pass", f"{target}: montaje {path}; opciones {','.join(sorted(options))}; faltan {','.join(sorted(missing)) or 'ninguna'}" + note,
+                None, remediation)
+    return ("fail" if missing else "pass", f"{target}: montaje {path}; opciones {','.join(sorted(options))}; faltan {','.join(sorted(missing)) or 'ninguna'}" + note)
 
 
 SERVICE_RULES = (
@@ -710,8 +739,9 @@ def all_rules(profile):
     return [rule for rule in rules if levels[rule.profile] <= levels[profile]]
 
 
-def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0):
-    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds)
+def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=250000, max_seconds=15.0,
+               service_allowlist=None):
+    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist)
     results = ssh_results(ctx, target)
     results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(FILE_RULES[:2], (lambda: ssh_directory(ctx), lambda: ssh_keys(ctx))))
     results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(ACCOUNT_RULES,

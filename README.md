@@ -126,6 +126,8 @@ Los errores de ejecución tienen prioridad sobre los umbrales. Un resultado `unk
 
 Los valores sysctl se leen directamente de `/proc/sys`; los permisos de claves SSH y cron se consultan mediante metadatos. Estas comprobaciones no requieren root si las rutas son accesibles. Los puertos se consultan con `ss -tln` sin privilegios; el proceso puede no estar disponible. El recorrido de archivos también funciona sin root, pero puede quedar incompleto por permisos o límites: conserva los fallos encontrados y solo devuelve `pass` cuando termina.
 
+La comprobación de shells de servicio excluye por defecto las cuentas `postgres`, `sync`, `shutdown` y `halt`. `--service-account-allowlist ARCHIVO` sustituye esa lista con un nombre por línea; admite comentarios con `#`. Una lista vacía elimina todas las excepciones y una lista ilegible produce `unknown`.
+
 El recorrido `deep` inspecciona `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt`, `/home`, `/tmp` y `/var/tmp`, sin seguir enlaces simbólicos ni cruzar sistemas de archivos, y excluye montajes de red. Está limitado a 250 000 entradas y 15 segundos; si queda incompleto sin detectar infracciones, devuelve `unknown` con el motivo. Otros directorios quedan fuera del alcance.
 
 La lista base predeterminada de SUID/SGID para Debian/Ubuntu contiene `/usr/bin/passwd`, `/usr/bin/su`, `/usr/bin/sudo`, `/usr/bin/mount`, `/usr/bin/umount`, `/usr/bin/chsh`, `/usr/bin/chfn`, `/usr/bin/gpasswd`, `/usr/bin/newgrp`, `/usr/lib/openssh/ssh-keysign` y `/usr/lib/dbus-1.0/dbus-daemon-launch-helper`. Para reemplazarla, pasa `--suid-allowlist ARCHIVO` con una ruta absoluta por línea y comentarios opcionales con `#`. Una lista ausente o inválida produce `unknown`; adapta la base a tu distribución.

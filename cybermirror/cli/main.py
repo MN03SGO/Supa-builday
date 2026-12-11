@@ -192,6 +192,7 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
            root: Optional[Path] = typer.Option(None, "--root", help="Test fixture root; host commands and history saving are disabled."),
            profile: SystemProfile = typer.Option(SystemProfile.STANDARD, "--profile", help="Linux check profile."),
            suid_allowlist: Optional[Path] = typer.Option(None, "--suid-allowlist", help="File of allowed SUID/SGID paths for deep scans."),
+           service_allowlist: Optional[Path] = typer.Option(None, "--service-account-allowlist", help="File of exempt service accounts."),
            db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
            no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
            label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -209,7 +210,8 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
         if not quiet:
             typer.echo("Test root: host commands and history saving are disabled.", err=True)
     try:
-        inspector = SystemSecurityInspector(root=root, profile=profile.value, suid_allowlist=suid_allowlist)
+        inspector = SystemSecurityInspector(root=root, profile=profile.value, suid_allowlist=suid_allowlist,
+                                            service_allowlist=service_allowlist)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--root") from exc
     target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()
