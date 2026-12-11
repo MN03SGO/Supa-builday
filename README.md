@@ -1,14 +1,34 @@
 # CyberMirror
 
-CyberMirror es una herramienta de terminal para Linux que ejecuta comprobaciones de seguridad, guarda auditorías locales y ayuda a comparar sus resultados. Está dirigida a desarrolladores, administradores, equipos de seguridad y estudiantes que trabajan sobre sistemas propios o expresamente autorizados.
+**Inspecciona, comprende y sigue la evolución de la seguridad de tus sistemas.**
+
+CyberMirror es una herramienta de código abierto para Linux que ejecuta comprobaciones de seguridad desde la terminal, guarda auditorías locales y permite comparar sus resultados. Está dirigida a desarrolladores, administradores, equipos de seguridad y estudiantes que trabajan sobre sistemas propios o expresamente autorizados.
 
 El motor, la CLI y el historial funcionan localmente y no requieren cuentas ni servicios externos. El inspector web se conecta al objetivo indicado; inspeccionar un sistema remoto requiere conectividad con ese sistema. CyberMirror complementa otras herramientas y no sustituye una auditoría profesional.
+
+## ¿Por qué CyberMirror?
+
+Revisar un sistema es solo el primer paso: también hay que entender los hallazgos, saber qué se puede corregir y comprobar qué cambió después. CyberMirror reúne esas tareas en un flujo local que puede usarse desde la terminal o integrarse en scripts.
+
+El proyecto se encuentra en una etapa inicial. Sus comprobaciones son parciales y sus resultados deben interpretarse dentro del alcance de cada revisión.
+
+## Capacidades actuales
+
+- Inspección pasiva de una URL HTTP o HTTPS y comprobaciones básicas del sistema Linux local.
+- Informes con severidad, evidencia y recomendaciones, disponibles en texto, JSON, JSONL, Markdown y SARIF.
+- Historial SQLite local y comparación de hallazgos nuevos, persistentes, resueltos o desconocidos.
+- Archivo de alcance para autorizar explícitamente los objetivos remotos.
+- Umbrales y códigos de salida para utilizar los resultados en scripts y procesos de integración continua.
+
+Las comprobaciones concretas y sus límites se detallan en [Qué comprueba y qué no](#qué-comprueba-y-qué-no). Las ideas aún no implementadas están en el [roadmap](ROADMAP.md).
 
 ## Instalación
 
 Requisitos: Linux, Python 3.10 o superior y `pip`. La inspección de servicios y actualizaciones usa `systemd` y APT cuando están disponibles.
 
 ```bash
+git clone https://github.com/MN03SGO/Supa-builday.git
+cd Supa-builday
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
