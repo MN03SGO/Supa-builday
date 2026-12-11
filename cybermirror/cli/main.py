@@ -10,6 +10,7 @@ import typer
 from pydantic import ValidationError
 
 from cybermirror import __version__
+from cybermirror.core.comparison import compare, history as read_history
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity
 from cybermirror.core.storage import save_run
@@ -21,6 +22,11 @@ app = typer.Typer(no_args_is_help=True, help="CyberMirror — Open Source Securi
 class ReportFormat(str, Enum):
     TEXT = "text"
     JSON = "json"
+
+
+class DiffFailOn(str, Enum):
+    NEW = "new"
+    ANY = "any"
 
 
 modules_app = typer.Typer(no_args_is_help=True, help="Inspect available built-in modules.")
@@ -109,6 +115,8 @@ def display_and_export(result: AuditResult, output: Optional[Path],
 def save_if_requested(result: AuditResult, db: Optional[Path], no_save: bool, label: Optional[str]) -> None:
     if not no_save:
         try:
+            if label is not None and (not label.strip() or label.isdecimal()):
+                raise ValueError("Labels must be nonempty and cannot be numeric")
             run_id = save_run(result, db, label)
         except (OSError, sqlite3.Error, ValueError) as exc:
             typer.echo(f"Could not save audit: {exc}", err=True)
@@ -178,6 +186,45 @@ def report(path: Path = typer.Argument(..., help="Existing CyberMirror JSON repo
         check_exit_status(result, fail_on)
     else:
         display_and_export(result, None, fail_on)
+
+
+@app.command()
+def history(target: Optional[str] = typer.Option(None, "--target"),
+            limit: int = typer.Option(20, "--limit", min=1, max=1000),
+            db: Optional[Path] = typer.Option(None, "--db")) -> None:
+    """List saved local runs, most recent first."""
+    try:
+        rows = read_history(db, target, limit)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        typer.echo(f"Could not read history: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for row in rows:
+        typer.echo(f"{row['id']} | {row['started_at']} | {row['target']} | {row['label'] or ''}")
+
+
+@app.command()
+def diff(a: Optional[str] = typer.Argument(None), b: Optional[str] = typer.Argument(None),
+         target: Optional[str] = typer.Option(None, "--target"),
+         output_format: ReportFormat = typer.Option(ReportFormat.TEXT, "--format"),
+         fail_on: DiffFailOn = typer.Option(DiffFailOn.NEW, "--fail-on"),
+         db: Optional[Path] = typer.Option(None, "--db")) -> None:
+    """Compare two runs of the same target by stable identity."""
+    try:
+        result = compare(db, a, b, target)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        typer.echo(f"Could not compare runs: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if output_format == ReportFormat.JSON:
+        typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        typer.echo(f"Target: {result['target']} | Runs: {result['older']['id']} -> {result['newer']['id']}")
+        for change in result["changes"]:
+            item = change["after"] or change["before"]
+            suffix = " (severity changed)" if change["severity_changed"] else ""
+            typer.echo(f"{change['status'].upper()}: {item['title']}{suffix}")
+    statuses = {change["status"] for change in result["changes"]}
+    if "new" in statuses or (fail_on == DiffFailOn.ANY and "persistent" in statuses):
+        raise typer.Exit(1)
 
 
 
