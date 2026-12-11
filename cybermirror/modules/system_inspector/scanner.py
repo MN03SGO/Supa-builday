@@ -111,12 +111,6 @@ class SystemSecurityInspector:
         for path, unsafe in (("/etc/passwd", 0o022), ("/etc/shadow", 0o007)):
             remediation = f"Ejecute chmod {'644' if path == '/etc/passwd' else '640'} {path}."
             verify = f"stat -c '%a %U:%G' {path}"
-            if path == "/etc/shadow" and not self.privileged:
-                results.append(check(MODULE, target, "sys.unsafe_permissions", path, "unknown", severity="high",
-                                     confidence="high", evidence="Se requieren privilegios de root",
-                                     detail="Se requieren privilegios de root", remediation=remediation, verify=verify,
-                                     references=("CIS Distribution Independent Linux Benchmark",)))
-                continue
             try:
                 mode = stat.S_IMODE(self._path(path).stat().st_mode)
                 results.append(check(MODULE, target, "sys.unsafe_permissions", path, "fail" if mode & unsafe else "pass",
