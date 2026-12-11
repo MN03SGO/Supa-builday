@@ -242,6 +242,10 @@ def diff(a: Optional[str] = typer.Argument(None), b: Optional[str] = typer.Argum
             item = change["after"] or change["before"]
             suffix = " (severity changed)" if change["severity_changed"] else ""
             typer.echo(f"{change['status'].upper()}: {item['title']}{suffix}")
+        if result["module_errors"]:
+            typer.echo("\nMódulos con error:")
+            for module in result["module_errors"]:
+                typer.echo(f"  - {module['module']}: {module['error'] or 'Error sin detalle'}")
     statuses = {change["status"] for change in result["changes"]}
     if "new" in statuses or (fail_on == DiffFailOn.ANY and "persistent" in statuses):
         raise typer.Exit(1)

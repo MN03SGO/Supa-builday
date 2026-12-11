@@ -6,6 +6,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from cybermirror.core.models import ModuleIssue
+
 MODULE = "web_inspector"
 TIMEOUT = 5.0
 MAX_URL_LENGTH = 2048
@@ -96,7 +98,7 @@ class WebSecurityInspector:
         from cybermirror.core.config import WebSettings
         self.timeout = WebSettings(timeout_seconds=timeout).timeout_seconds
 
-    def scan(self, target: str) -> list[dict]:
+    def scan(self, target: str) -> list[dict | ModuleIssue]:
         target = validate_url(target)
         findings = []
         if urlsplit(target).scheme == "http":
@@ -111,6 +113,5 @@ class WebSecurityInspector:
                                             "informational", f"Status: {response.status_code}; HTTP version: {response.http_version}"))
                     findings.extend(inspect_headers(target, response.headers))
         except httpx.HTTPError as exc:
-            findings.append(finding(target, "web.http_failed", "response", "HTTP request failed", "The HTTP response could not be obtained; header checks were skipped.",
-                                    "medium", f"{type(exc).__name__}", "Check the URL, network connectivity and TLS configuration."))
+            findings.append(ModuleIssue(message=f"HTTP request failed ({type(exc).__name__}); header checks were skipped"))
         return findings

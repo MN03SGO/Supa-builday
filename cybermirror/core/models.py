@@ -50,6 +50,11 @@ class ModuleError(BaseModel):
     message: str
 
 
+class ModuleIssue(BaseModel):
+    """A partial check failure that leaves other results usable."""
+    message: str
+
+
 class ModuleRun(BaseModel):
     module: str
     status: Literal["ok", "error", "skipped"]

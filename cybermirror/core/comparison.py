@@ -67,8 +67,9 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
             return {row["fingerprint"]: dict(row) for row in rows}
 
         first, second = findings(a["id"]), findings(b["id"])
-        statuses = {row["module"]: row["status"] for row in
-                    db.execute("SELECT module, status FROM module_runs WHERE run_id = ?", (b["id"],))}
+        module_rows = db.execute("SELECT module, status, error FROM module_runs WHERE run_id = ?", (b["id"],)).fetchall()
+        statuses = {row["module"]: row["status"] for row in module_rows}
+        module_errors = [dict(row) for row in module_rows if row["status"] == "error"]
         changes = []
         for fp in sorted(first.keys() | second.keys()):
             before, after = first.get(fp), second.get(fp)
@@ -83,6 +84,7 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
                     row["data"] = json.loads(row["data"])
             changes.append({"status": status, "fingerprint": fp, "before": before, "after": after,
                             "severity_changed": bool(before and after and before["severity"] != after["severity"])})
-        return {"target": a["target"], "older": dict(a), "newer": dict(b), "changes": changes}
+        return {"target": a["target"], "older": dict(a), "newer": dict(b), "changes": changes,
+                "module_errors": module_errors}
     finally:
         db.close()
