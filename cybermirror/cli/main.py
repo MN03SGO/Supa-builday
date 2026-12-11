@@ -17,7 +17,7 @@ from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity
 from cybermirror.core.output import render
 from cybermirror.core.scope import ScopeError
-from cybermirror.core.storage import save_run
+from cybermirror.core.storage import DuplicateLabelError, save_run
 from cybermirror.modules.catalog import BUILTIN_MODULES
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
@@ -118,6 +118,8 @@ def save_if_requested(result: AuditResult, db: Optional[Path], no_save: bool, la
             raise typer.BadParameter("Labels must be nonempty and cannot be numeric", param_hint="--label")
         try:
             run_id = save_run(result, db, label)
+        except DuplicateLabelError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--label") from exc
         except (OSError, sqlite3.Error, ValueError) as exc:
             typer.echo(f"Could not save audit: {exc}", err=True)
             raise typer.Exit(3) from exc

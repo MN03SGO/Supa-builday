@@ -45,3 +45,15 @@ def test_diff_rejects_different_targets_and_ambiguous_labels(tmp_path):
         compare(db, "duplicate", "2")
     with pytest.raises(ValueError, match="same"):
         compare(db, "1", "2")
+
+
+def test_diff_distinguishes_missing_and_ambiguous_labels(tmp_path):
+    db = tmp_path / "history.db"
+    save_run(AuditResult(target="localhost"), db, "shared")
+    save_run(AuditResult(target="http://example.test"), db, "shared")
+    with pytest.raises(ValueError, match="No run exists with label: missing"):
+        compare(db, "missing", "2")
+    with pytest.raises(ValueError, match="Label is ambiguous: shared"):
+        compare(db, "shared", "2")
+    result = CliRunner().invoke(app, ["diff", "missing", "2", "--db", str(db)])
+    assert result.exit_code == 2 and "No run exists with label: missing" in result.stderr
