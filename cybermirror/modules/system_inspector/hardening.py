@@ -635,9 +635,15 @@ def firewall(ctx):
     raise Unknown("No se encontró nft, ufw ni iptables")
 
 
+SYSCTL_TRADEOFFS = {
+    "kernel.kptr_restrict": "Puede limitar herramientas de diagnóstico y perfiles del kernel.",
+    "kernel.yama.ptrace_scope": "Puede impedir que algunos depuradores se conecten a procesos ajenos.",
+    "net.ipv4.conf.all.rp_filter": "El filtrado estricto puede interferir con rutas asimétricas.",
+    "fs.suid_dumpable": "El valor 2 puede ser configurado por systemd-coredump para gestionar volcados.",
+}
 SYSCTL_RULES = tuple(
-    Rule("sys.kernel." + key.replace(".", "_"), key, "medium", "high", f"Valor inseguro de {key}",
-         f"Añada '{key} = {expected}' en /etc/sysctl.d/99-cybermirror.conf y aplíquelo con sysctl --system.",
+    Rule("sys.kernel." + key.replace(".", "_"), key, "low" if key in SYSCTL_TRADEOFFS else "medium", "high", f"Valor inseguro de {key}",
+         f"Añada '{key} = {expected}' en /etc/sysctl.d/99-cybermirror.conf y aplíquelo con sysctl --system. " + SYSCTL_TRADEOFFS.get(key, ""),
          f"cat /proc/sys/{key.replace('.', '/')}", KERNEL_REF)
     for key, (expected, _mode) in SYSCTL_KEYS.items()
 )
@@ -701,13 +707,14 @@ def mac_enforcement(ctx):
         try:
             data = json.loads(ctx.command(["aa-status", "--json"]))
             profiles = data.get("profiles")
-            if not isinstance(profiles, dict) or not profiles:
-                raise Unknown("No se obtuvieron perfiles AppArmor")
+            if not isinstance(profiles, dict):
+                raise Unknown("No se pudieron obtener los perfiles AppArmor")
             states = [state.lower() for state in profiles.values() if isinstance(state, str)]
             if len(states) != len(profiles) or any(state not in ("enforce", "complain", "kill", "unconfined") for state in states):
                 raise Unknown("No se pudieron interpretar los perfiles AppArmor")
-            evidence = f"AppArmor: {len(states)} perfiles; modos: {', '.join(sorted(set(states)))}"
-            if all(state in ("enforce", "kill") for state in states):
+            evidence = (f"AppArmor: enforce={states.count('enforce')}, kill={states.count('kill')}, "
+                        f"complain={states.count('complain')}, unconfined={states.count('unconfined')}")
+            if any(state in ("enforce", "kill") for state in states):
                 return "pass", evidence
             negative.append(evidence)
         except (Unknown, ValueError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
@@ -718,7 +725,7 @@ def mac_enforcement(ctx):
             if value not in ("enforcing", "permissive", "disabled"):
                 raise Unknown("Estado SELinux no reconocido")
             if value == "enforcing":
-                return "pass", "SELinux: enforcing"
+                return "pass", "; ".join(negative + uncertainty + ["SELinux: enforcing"])
             negative.append("SELinux: " + value)
         except (Unknown, OSError, subprocess.TimeoutExpired) as exc:
             uncertainty.append(f"SELinux: {exc}")
