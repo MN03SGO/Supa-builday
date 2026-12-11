@@ -30,7 +30,7 @@ def render(result: AuditResult, output_format: str) -> str:
                             "properties": {"target": item.target, "subject": item.subject,
                                            "evidence": item.evidence, "remediation": item.remediation,
                                            "confidence": item.confidence, "verify": item.verify,
-                                           "references": item.references}})
+                                           "references": item.references, "note": item.note}})
         payload = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
                    "runs": [{"tool": {"driver": {"name": "CyberMirror", "version": __version__,
                                                  "rules": list(rules.values())}}, "results": results}]}
@@ -53,6 +53,8 @@ def render(result: AuditResult, output_format: str) -> str:
                           f"Evidence: {item.evidence}", "", f"Remediation: {item.remediation}", "",
                           f"Confidence: {item.confidence}", "", f"Verify: {item.verify}", "",
                           f"References: {', '.join(item.references)}", ""])
+            if item.note:
+                lines.extend([f"Note: {item.note}", ""])
         if unknown:
             lines.extend(["## Unknown checks", ""])
             lines.extend(f"- {item.check_id} ({item.subject}): {item.detail}" for item in unknown)
@@ -77,6 +79,8 @@ def render(result: AuditResult, output_format: str) -> str:
                 lines.append(f"    Confidence: {item.confidence}")
                 if item.references:
                     lines.append(f"    References: {', '.join(item.references)}")
+                if item.note:
+                    lines.append(f"    Note: {item.note}")
     if unknown:
         lines.append("\nUNKNOWN CHECKS")
         lines.extend(f"  - {item.check_id} ({item.subject}): {item.detail}" for item in unknown)

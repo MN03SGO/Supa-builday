@@ -181,7 +181,7 @@ def save_run(result: AuditResult, path: Path | None = None, label: str | None = 
             for item in findings:
                 data = json.dumps({"description": item.description, "evidence": item.evidence,
                                    "remediation": item.remediation, "confidence": item.confidence,
-                                   "verify": item.verify, "references": item.references}, ensure_ascii=False)
+                                   "verify": item.verify, "references": item.references, "note": item.note}, ensure_ascii=False)
                 db.execute("""INSERT INTO findings(run_id, fingerprint, module, check_id, subject, severity,
                                title, data, schema_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                            (run_id, fingerprint(item), item.module, item.check_id, item.subject,

@@ -33,10 +33,17 @@ SENSITIVE_PORTS = frozenset({22, 23, 3389, 5432, 3306, 6379, 27017})
 SENSITIVE_PROCESSES = frozenset({"sshd", "ssh", "sshd-session", "telnetd", "in.telnetd", "xrdp", "xvnc",
                                  "xtigervnc", "vncserver", "postgres", "postmaster", "mysqld", "mariadbd",
                                  "redis-server", "mongod"})
+MAX_EVIDENCE_ITEMS = 20
 
 
 class Unknown(Exception):
     """A check could not establish the effective value."""
+
+
+def offenders_evidence(items):
+    shown = items[:MAX_EVIDENCE_ITEMS]
+    remaining = len(items) - len(shown)
+    return "\n".join(shown + ([f"and {remaining} more"] if remaining else []))
 
 
 @dataclass(frozen=True)
@@ -53,11 +60,11 @@ class Rule:
     profile: str = "basic"
 
 
-def outcome(rule, target, status, evidence, confidence=None, remediation=None):
+def outcome(rule, target, status, evidence, confidence=None, remediation=None, note=""):
     return check(MODULE, target, rule.check_id, rule.subject, status,
                  title=rule.description, description=rule.description, severity=rule.severity,
-                 evidence=evidence, detail=evidence, remediation=remediation or rule.remediation,
-                 confidence=confidence or rule.confidence, verify=rule.verify, references=rule.references)
+                 evidence=evidence, detail=evidence + ("\n" + note if note else ""), remediation=remediation or rule.remediation,
+                 confidence=confidence or rule.confidence, verify=rule.verify, references=rule.references, note=note)
 
 
 def evaluate(rule, target, context, function):
@@ -72,7 +79,7 @@ def evaluate(rule, target, context, function):
         if len(confidence) > 2 and confidence[2] is not None:
             rule = replace(rule, severity=confidence[2])
         return outcome(rule, target, status, evidence, confidence[0] if confidence else None,
-                       confidence[1] if len(confidence) > 1 else None)
+                       confidence[1] if len(confidence) > 1 else None, confidence[3] if len(confidence) > 3 else "")
     except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
         return outcome(rule, target, "unknown", f"{type(exc).__name__}: {exc}")
 
@@ -577,39 +584,38 @@ def ssh_keys(ctx):
     keys = sorted(path for path in directory.iterdir() if re.fullmatch(r"ssh_host_.*_key", path.name))
     if not keys:
         raise Unknown("No SSH private host keys were found")
-    bad, evidence = [], []
+    bad = []
     for path in keys:
         logical = "/etc/ssh/" + path.name
         info = ctx.inspector._path(logical).stat()
         mode = stat.S_IMODE(info.st_mode)
-        evidence.append(f"{logical}: {mode:04o} uid={info.st_uid}")
         if not stat.S_ISREG(info.st_mode) or mode & 0o077 or info.st_uid != 0:
-            bad.append(logical)
-    return ("fail" if bad else "pass", "; ".join(evidence))
+            bad.append(f"{logical}: {mode:04o} uid={info.st_uid}")
+    return ("fail", offenders_evidence(bad)) if bad else ("pass", f"Inspected {len(keys)} SSH host keys; none have unsafe permissions")
 
 
 def cron_permissions(ctx):
     paths = ("/etc/crontab", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly")
-    observed, bad = [], []
+    observed, bad = 0, []
     for logical in paths:
         try:
             info = ctx.inspector._path(logical).stat()
         except FileNotFoundError:
             continue
         mode = stat.S_IMODE(info.st_mode)
-        observed.append(f"{logical}: {mode:04o} uid={info.st_uid}")
+        observed += 1
         if mode & 0o022 or info.st_uid != 0:
-            bad.append(logical)
+            bad.append(f"{logical}: {mode:04o} uid={info.st_uid}")
         if stat.S_ISDIR(info.st_mode):
             for child in sorted(ctx.inspector._path(logical).iterdir()):
                 item = logical + "/" + child.name
                 meta = ctx.inspector._path(item).stat()
-                observed.append(f"{item}: {stat.S_IMODE(meta.st_mode):04o} uid={meta.st_uid}")
+                observed += 1
                 if meta.st_mode & 0o022 or meta.st_uid != 0:
-                    bad.append(item)
+                    bad.append(f"{item}: {stat.S_IMODE(meta.st_mode):04o} uid={meta.st_uid}")
     if not observed:
         raise Unknown("No cron files or directories were found")
-    return ("fail" if bad else "pass", "; ".join(observed))
+    return ("fail", offenders_evidence(bad)) if bad else ("pass", f"Inspected {observed} cron paths; none have unsafe permissions")
 
 
 ACCOUNT_RULES = (
@@ -1000,6 +1006,7 @@ def walk_result(ctx, index):
     affected = (suid, directories)[index]
     status = "fail" if affected else ("unknown" if incomplete else "pass")
     confidence = severity = None
+    notes = []
     details = affected
     if index == 0 and affected:
         owners, complete, reason = ctx.package_owners(affected)
@@ -1015,11 +1022,18 @@ def walk_result(ctx, index):
         else:
             severity, confidence = "low", "high"
         if unknown:
-            details.append(reason)
-    evidence = f"Entries inspected: {count}; paths: " + (", ".join(details) if details else "none")
+            notes.append(reason)
     if incomplete:
-        evidence += "; incomplete traversal: " + "; ".join(incomplete)
-    return status, evidence, confidence, None, severity
+        notes.append("Incomplete traversal: " + "; ".join(incomplete))
+    if status == "fail":
+        evidence = offenders_evidence(details)
+    elif status == "pass":
+        kind = "SUID/SGID files" if index == 0 else "world-writable directories"
+        evidence = f"Inspected {count} entries; no unsafe {kind} found"
+    else:
+        evidence = f"Inspected {count} entries; " + "; ".join(notes)
+        notes = []
+    return status, evidence, confidence, None, severity, "; ".join(notes)
 
 
 def all_rules(profile):

@@ -515,7 +515,7 @@ def test_partial_walk_retains_findings_after_permission_failure(lab, monkeypatch
     results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
     for check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"):
         item = next(result for result in results if result.check_id == check_id)
-        assert item.status == "fail" and "directorio no legible" in item.evidence
+        assert item.status == "fail" and "directorio no legible" in item.finding.note
 
 
 def test_missing_audit_and_updates_are_fail_with_explanation(lab):
@@ -878,8 +878,8 @@ def test_small_root_completes_when_another_reaches_its_budget(lab):
     for check_id in ("sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories"):
         item = next(check for check in results if check.check_id == check_id)
         assert item.status == "fail" and "/opt/tiny" in item.evidence
-        assert "Entry limit reached for root /usr" in item.evidence
-        assert "Entry limit reached for root /opt" not in item.evidence
+        assert "Entry limit reached for root /usr" in item.finding.note
+        assert "Entry limit reached for root /opt" not in item.finding.note
 
 
 def test_suid_package_provenance_and_baseline(lab):
@@ -931,4 +931,102 @@ def test_incomplete_package_index_never_claims_unowned(lab, monkeypatch):
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
     item = next(check for check in results if check.check_id == "sys.files.unexpected_suid_sgid")
     assert item.status == "fail" and item.severity.value == "medium" and item.confidence == "low"
-    assert "fixture package list denied" in item.evidence and "no owning package" not in item.evidence
+    assert "fixture package list denied" in item.finding.note and "no owning package" not in item.evidence
+
+
+@pytest.mark.parametrize("kind", ["ssh", "cron", "suid", "world"])
+def test_evidence_shows_only_twenty_offenders_and_pass_summary(lab, monkeypatch, kind):
+    root, runner = lab
+    bad = []
+    safe = None
+    if kind == "ssh":
+        directory = root / "etc/ssh"
+        ident = "sys.ssh.host_key_permissions"
+        for number in range(25):
+            bad.append(put(root, f"/etc/ssh/ssh_host_bad{number:02d}_key", "fixture", 0o644))
+        safe = put(root, "/etc/ssh/ssh_host_good_key", "fixture", 0o600)
+        safe_mode = 0o600
+    elif kind == "cron":
+        directory = root / "etc/cron.d"
+        directory.mkdir()
+        directory.chmod(0o755)
+        ident = "sys.files.cron_permissions"
+        for number in range(25):
+            bad.append(put(root, f"/etc/cron.d/bad{number:02d}", "fixture", 0o666))
+        safe = put(root, "/etc/cron.d/good", "fixture", 0o644)
+        safe_mode = 0o644
+    elif kind == "suid":
+        directory = root / "usr/bin"
+        ident = "sys.files.unexpected_suid_sgid"
+        for number in range(25):
+            bad.append(put(root, f"/usr/bin/bad{number:02d}", "fixture", 0o4755))
+        safe = root / "usr/bin/normal"
+        safe_mode = 0o755
+    else:
+        directory = root / "usr"
+        ident = "sys.files.world_writable_directories"
+        for number in range(25):
+            item = directory / f"bad{number:02d}"
+            item.mkdir()
+            item.chmod(0o777)
+            bad.append(item)
+        safe = root / "usr/bin"
+        safe_mode = 0o755
+    original_stat = Path.stat
+    def owner(path, *args, **kwargs):
+        info = original_stat(path, *args, **kwargs)
+        if kind in ("ssh", "cron") and (path == directory or path.parent == directory):
+            fields = list(info)
+            fields[4] = 0
+            return os.stat_result(fields)
+        return info
+    monkeypatch.setattr(Path, "stat", owner)
+    def scan():
+        results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+        return next(item for item in results if item.check_id == ident)
+    failure = scan()
+    assert failure.status == "fail" and len(failure.evidence.splitlines()) == 21
+    assert failure.evidence.splitlines()[-1] == "and 5 more" and safe.name not in failure.evidence
+    for path in bad:
+        path.chmod(safe_mode)
+    passed = scan()
+    assert passed.status == "pass" and "Inspected " in passed.evidence
+    assert "none" in passed.evidence or "no unsafe" in passed.evidence
+    assert safe.name not in passed.evidence
+
+
+def test_incomplete_failure_note_survives_output_and_storage(lab, monkeypatch, tmp_path):
+    import json
+    from contextlib import contextmanager
+    from cybermirror.core.engine import AuditEngine
+    from cybermirror.core.output import render
+    from cybermirror.core.storage import connect, save_run
+
+    root, runner = lab
+    blocked = root / "opt/a-blocked"
+    blocked.mkdir(parents=True)
+    put(root, "/opt/z-bad/unsafe", "fixture", 0o4755)
+    original = os.scandir
+    @contextmanager
+    def scan(path):
+        if Path(path) == blocked:
+            raise PermissionError("fixture blocked")
+        with original(path) as entries:
+            yield iter(sorted(entries, key=lambda item: item.name))
+    monkeypatch.setattr(os, "scandir", scan)
+    inspector = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False)
+    engine = AuditEngine()
+    engine.register(inspector)
+    audit = engine.run(f"test-root:{inspector.root}")
+    item = next(item for item in audit.findings if item.check_id == "sys.files.unexpected_suid_sgid")
+    assert "fixture blocked" in item.note and "fixture blocked" not in item.evidence
+    for fmt in ("text", "json", "jsonl", "md", "sarif"):
+        assert "fixture blocked" in render(audit, fmt)
+    path = tmp_path / "history.db"
+    run_id = save_run(audit, path)
+    db = connect(path)
+    try:
+        data = db.execute("SELECT data FROM findings WHERE run_id=? AND check_id=?", (run_id, item.check_id)).fetchone()[0]
+        assert "fixture blocked" in json.loads(data)["note"]
+    finally:
+        db.close()

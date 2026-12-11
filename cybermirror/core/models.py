@@ -41,6 +41,7 @@ class Finding(BaseModel):
     target: str = Field(min_length=1)
     evidence: str = ""
     remediation: str = ""
+    note: str = ""
     confidence: Literal["high", "medium", "low"] = "medium"
     verify: str = ""
     references: list[str] = Field(default_factory=list)
