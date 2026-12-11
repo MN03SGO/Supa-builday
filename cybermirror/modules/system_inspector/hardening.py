@@ -1,6 +1,7 @@
 """Read-only Linux hardening checks. Each rule returns pass, fail or unknown."""
 from dataclasses import dataclass, replace
 from functools import cached_property
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,8 @@ def evaluate(rule, target, context, function):
         return outcome(rule, target, "unknown", "Se requieren privilegios de root")
     try:
         status, evidence, *confidence = function()
+        if len(confidence) > 2 and confidence[2] is not None:
+            rule = replace(rule, severity=confidence[2])
         return outcome(rule, target, status, evidence, confidence[0] if confidence else None,
                        confidence[1] if len(confidence) > 1 else None)
     except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
@@ -113,6 +116,10 @@ class Context:
                 if len(parts) == 2:
                     values[parts[0].lower()] = parts[1].strip().lower()
             return values, "high", set()
+        values, conditional = self._read_ssh_file()
+        return values, "medium", conditional
+
+    def _read_ssh_file(self):
         # sshd's first obtained global value wins. Match blocks cannot be evaluated without -T.
         values, conditional, active, seen = {}, set(), True, set()
 
@@ -157,14 +164,21 @@ class Context:
                         if any(char in str(parent) for char in "*?["):
                             raise Unknown("Include SSH con directorios dinámicos no soportado")
                         directory = self.inspector._path(str(parent))
-                        for match in sorted(directory.glob(Path(pattern).name)):
-                            parse(str(parent / match.name), depth + 1)
+                        try:
+                            with os.scandir(directory) as entries:
+                                names = sorted(entry.name for entry in entries if fnmatchcase(entry.name, Path(pattern).name))
+                        except FileNotFoundError:
+                            names = []
+                        except OSError as exc:
+                            raise Unknown(f"No se puede leer Include SSH {parent}: {exc}") from exc
+                        for name in names:
+                            parse(str(parent / name), depth + 1)
                 elif active:
                     values.setdefault(key, value)
                 else:
                     conditional.add(key)
         parse("/etc/ssh/sshd_config")
-        return values, "medium", conditional
+        return values, conditional
 
     @cached_property
     def accounts(self):
@@ -309,7 +323,7 @@ SSH_RULES = (
          "En /etc/ssh/sshd_config establezca PermitEmptyPasswords no y recargue sshd.", "sshd -T | grep '^permitemptypasswords '", SSH_REF, True),
     Rule("sys.ssh.x11_forwarding", "X11Forwarding", "low", "high", "SSH permite reenvío X11",
          "En /etc/ssh/sshd_config establezca X11Forwarding no y recargue sshd.", "sshd -T | grep '^x11forwarding '", SSH_REF, True),
-    Rule("sys.ssh.max_auth_tries", "MaxAuthTries", "medium", "high", "SSH permite demasiados intentos de autenticación",
+    Rule("sys.ssh.max_auth_tries", "MaxAuthTries", "low", "high", "SSH permite demasiados intentos de autenticación",
          "En /etc/ssh/sshd_config establezca MaxAuthTries 4 y recargue sshd.", "sshd -T | grep '^maxauthtries '", SSH_REF, True),
     Rule("sys.ssh.weak_algorithms", "algorithms", "high", "high", "SSH anuncia algoritmos criptográficos débiles",
          "En sshd_config configure Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com; MACs hmac-sha2-256-etm@openssh.com; KexAlgorithms curve25519-sha256. Compruebe compatibilidad con sshd -t antes de recargar.",
@@ -343,14 +357,34 @@ def ssh_algorithms(context):
         raise Unknown("No se pudieron determinar todos los algoritmos efectivos")
     if confidence == "medium" and any(values[key].startswith(("+", "-", "^")) for key in keys):
         raise Unknown("No se puede resolver una lista relativa de algoritmos sin sshd -T")
-    weak = [name for key in keys for name in values[key].split(",")
-            if any(pattern in name for pattern in ("-cbc", "arcfour", "3des", "-md5", "-sha1", "group1-sha1", "group14-sha1"))]
-    return ("fail" if weak else "pass", "Algoritmos débiles: " + (", ".join(weak) if weak else "ninguno"), confidence)
+    weak = [(key, name) for key in keys for name in values[key].split(",")
+            if any(pattern in name for pattern in ("-cbc", "arcfour", "3des", "-md5", "-sha1"))]
+    if not weak:
+        return "pass", "Algoritmos débiles: ninguno", confidence
+    broken = [(key, name) for key, name in weak if any(pattern in name for pattern in ("-cbc", "arcfour", "3des", "-md5"))
+              or (key == "kexalgorithms" and "sha1" in name)]
+    if broken:
+        severity = "high"
+        provenance = "algoritmo claramente débil"
+    else:
+        if confidence == "medium":
+            configured, conditional = values, set()
+        else:
+            try:
+                configured, conditional = context._read_ssh_file()
+            except (Unknown, OSError, UnicodeError) as exc:
+                raise Unknown(f"No se pudo determinar el origen de los algoritmos: {exc}") from exc
+        if any(key in conditional for key, _ in weak):
+            raise Unknown("No se puede determinar el origen por condiciones Match")
+        explicit = any(key in configured for key, _ in weak)
+        severity = "high" if explicit else "low"
+        provenance = "configurado explícitamente" if explicit else "valor predeterminado"
+    return "fail", "Algoritmos débiles (" + provenance + "): " + ", ".join(name for _, name in weak), confidence, None, severity
 
 
 def ssh_results(ctx, target):
     predicates = (
-        lambda: ssh_value(ctx, "permitrootlogin", lambda v: v == "no"),
+        lambda: ssh_value(ctx, "permitrootlogin", lambda v: v in ("no", "without-password", "prohibit-password", "forced-commands-only")),
         lambda: ssh_value(ctx, "passwordauthentication", lambda v: v == "no"),
         lambda: ssh_value(ctx, "permitemptypasswords", lambda v: v == "no"),
         lambda: ssh_value(ctx, "x11forwarding", lambda v: v == "no"),

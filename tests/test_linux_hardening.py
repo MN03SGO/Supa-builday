@@ -259,6 +259,23 @@ def test_no_privileges_skip_privileged_commands(lab):
     assert shadow.status == "pass" and "0640" in shadow.detail
 
 
+def test_ssh_unknown_when_algorithm_origin_include_is_unreadable(lab, monkeypatch):
+    root, runner = lab
+    runner.ssh["macs"] = "hmac-sha1,hmac-sha2-256"
+    put(root, "/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\n")
+    directory = root / "etc/ssh/sshd_config.d"
+    directory.mkdir()
+    original = os.scandir
+    def denied(path):
+        if Path(path) == directory:
+            raise PermissionError("inclusión SSH no legible")
+        return original(path)
+    monkeypatch.setattr(os, "scandir", denied)
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.ssh.weak_algorithms")
+    assert item.status == "unknown" and "inclusión SSH no legible" in item.evidence
+
+
 def test_sshd_fallback_parses_includes_with_medium_confidence(lab):
     root, runner = lab
     runner.disabled.add("sshd")
@@ -617,3 +634,40 @@ def test_deep_walk_scans_separately_mounted_starting_root(lab, monkeypatch):
     results = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=False).scan("localhost")
     item = next(check for check in results if check.check_id == "sys.files.unexpected_suid_sgid")
     assert item.status == "fail" and "/home/user/unexpected" in item.evidence
+
+
+@pytest.mark.parametrize("value", ["no", "without-password", "prohibit-password", "forced-commands-only"])
+def test_ssh_root_login_restricted_modes_pass(lab, value):
+    root, runner = lab
+    runner.ssh["permitrootlogin"] = value
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    assert next(item for item in results if item.check_id == "sys.ssh.permit_root_login").status == "pass"
+
+
+def test_ssh_algorithm_severity_depends_on_origin(lab):
+    root, runner = lab
+    runner.ssh["macs"] = "hmac-sha1,hmac-sha2-256"
+    def scan():
+        items = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+        return next(item for item in items if item.check_id == "sys.ssh.weak_algorithms")
+    default = scan()
+    assert default.status == "fail" and default.severity.value == "low"
+    assert "hmac-sha1" in default.evidence and "predeterminado" in default.evidence
+    put(root, "/etc/ssh/sshd_config", "MACs hmac-sha1,hmac-sha2-256\n")
+    explicit = scan()
+    assert explicit.status == "fail" and explicit.severity.value == "high" and explicit.finding.severity.value == "high"
+    runner.ssh["kexalgorithms"] = "diffie-hellman-group14-sha1"
+    (root / "etc/ssh/sshd_config").unlink()
+    broken = scan()
+    assert broken.status == "fail" and broken.severity.value == "high" and "group14-sha1" in broken.evidence
+    runner.ssh["kexalgorithms"] = "curve25519-sha256"
+    unknown = scan()
+    assert unknown.status == "unknown" and "origen" in unknown.evidence
+
+
+def test_ssh_max_auth_tries_low_severity(lab):
+    root, runner = lab
+    runner.ssh["maxauthtries"] = "6"
+    results = SystemSecurityInspector(root=root, runner=runner, profile="basic", privileged=True).scan("localhost")
+    item = next(item for item in results if item.check_id == "sys.ssh.max_auth_tries")
+    assert item.status == "fail" and item.severity.value == "low" and "4" in item.remediation
