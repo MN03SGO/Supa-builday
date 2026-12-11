@@ -1,6 +1,5 @@
 import json
 import sqlite3
-from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -60,13 +59,16 @@ def test_only_failures_are_rendered_as_findings(tmp_path, fmt):
         assert len([json.loads(line) for line in result.stdout.splitlines()]) == 1
 
 
-def test_system_permissions_use_same_identity_for_pass_fail_and_unknown(monkeypatch):
+def test_system_permissions_use_same_identity_for_pass_fail_and_unknown(monkeypatch, tmp_path):
     monkeypatch.setattr(system_scanner.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(system_scanner.shutil, "which", lambda name: None)
-    monkeypatch.setattr(system_scanner.Path, "stat", lambda self: SimpleNamespace(st_mode=0o666))
-    failing = system_scanner.SystemSecurityInspector().scan("localhost")
-    monkeypatch.setattr(system_scanner.Path, "stat", lambda self: SimpleNamespace(st_mode=0o600))
-    passing = system_scanner.SystemSecurityInspector().scan("localhost")
+    root = tmp_path / "fixture"
+    (root / "etc").mkdir(parents=True)
+    passwd = root / "etc" / "passwd"
+    passwd.write_text("root:x:0:0:root:/root:/bin/bash\n")
+    passwd.chmod(0o666)
+    failing = system_scanner.SystemSecurityInspector(root=root).scan("localhost")
+    passwd.chmod(0o600)
+    passing = system_scanner.SystemSecurityInspector(root=root).scan("localhost")
     def permission(items):
         return next(item for item in items if item.subject == "/etc/passwd")
     assert permission(failing).status == "fail" and permission(passing).status == "pass"
@@ -92,7 +94,7 @@ def test_migrate_v1_preserves_history_and_only_infers_known_checks(tmp_path):
     db.close()
     migrated = connect(path)
     try:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 4
         assert migrated.execute("SELECT count(*) FROM findings").fetchone()[0] == 3
         checks = {(row["check_id"], row["subject"]): row["status"] for row in migrated.execute("SELECT * FROM check_results")}
         assert checks[("web.content_security_policy_missing", "content-security-policy")] == "fail"

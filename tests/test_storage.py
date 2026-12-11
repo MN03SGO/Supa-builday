@@ -24,7 +24,7 @@ def test_storage_saves_private_versioned_transaction(tmp_path):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     db = connect(path)
     try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert tuple(db.execute("SELECT target, label FROM runs WHERE id = ?", (run_id,)).fetchone()) == ("https://example.test", "baseline")
         assert db.execute("SELECT count(*) FROM findings").fetchone()[0] == 1
@@ -124,3 +124,22 @@ def test_system_history_uses_local_hostname(monkeypatch, tmp_path):
         assert [row[0] for row in conn.execute("SELECT target FROM runs ORDER BY id")] == ["host:linux-uno", "host:linux-dos"]
     finally:
         conn.close()
+
+
+def test_migration_from_v3_keeps_check_results(tmp_path):
+    from cybermirror.core.storage import CHECK_SCHEMA, SCHEMA
+
+    path = tmp_path / "v3.db"
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA + CHECK_SCHEMA + "ALTER TABLE runs ADD COLUMN test_root TEXT; PRAGMA user_version = 3;")
+    db.execute("INSERT INTO runs(id, started_at, target, tool_ver, test_root) VALUES (1, '2026-01-01', 'test-root:/fixture', '0.1', '/fixture')")
+    db.execute("INSERT INTO check_results(run_id, fingerprint, module, check_id, subject, status, detail) VALUES (1, 'fp', 'system', 'c', 's', 'pass', 'ok')")
+    db.commit()
+    db.close()
+    migrated = connect(path)
+    try:
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert migrated.execute("SELECT test_root FROM runs").fetchone()[0] == "/fixture"
+        assert migrated.execute("SELECT status, metadata FROM check_results").fetchone()[:] == ("pass", "{}")
+    finally:
+        migrated.close()

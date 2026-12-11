@@ -41,6 +41,9 @@ class Finding(BaseModel):
     target: str = Field(min_length=1)
     evidence: str = ""
     remediation: str = ""
+    confidence: Literal["high", "medium", "low"] = "medium"
+    verify: str = ""
+    references: list[str] = Field(default_factory=list)
     timestamp: datetime = Field(default_factory=utc_now)
 
     @field_validator("timestamp")
@@ -66,6 +69,12 @@ class CheckResult(BaseModel):
     status: Literal["pass", "fail", "unknown"]
     finding: Finding | None = None
     detail: str = ""
+    severity: Severity = Severity.INFORMATIONAL
+    confidence: Literal["high", "medium", "low"] = "medium"
+    evidence: str = ""
+    remediation: str = ""
+    verify: str = ""
+    references: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_finding(self):

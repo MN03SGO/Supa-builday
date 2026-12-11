@@ -25,14 +25,17 @@ def render(result: AuditResult, output_format: str) -> str:
                             "message": {"text": item.description},
                             "partialFingerprints": {"cybermirror/v1": fingerprint(item)},
                             "properties": {"target": item.target, "subject": item.subject,
-                                           "evidence": item.evidence, "remediation": item.remediation}})
+                                           "evidence": item.evidence, "remediation": item.remediation,
+                                           "confidence": item.confidence, "verify": item.verify,
+                                           "references": item.references}})
         payload = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
                    "runs": [{"tool": {"driver": {"name": "CyberMirror", "version": __version__,
                                                  "rules": list(rules.values())}}, "results": results}]}
         if result.test_root is not None:
             run = payload["runs"][0]
             run["properties"] = {"test_root": result.test_root, "target": result.target}
-            run["invocations"] = [{"executionSuccessful": True, "toolExecutionNotifications": [
+            success = not result.errors and all(module.status != "error" for module in result.module_runs)
+            run["invocations"] = [{"executionSuccessful": success, "toolExecutionNotifications": [
                 {"level": "warning", "message": {"text": warning}}]}]
         return json.dumps(payload, ensure_ascii=False, indent=2)
     if output_format == "md":
@@ -41,7 +44,9 @@ def render(result: AuditResult, output_format: str) -> str:
             lines.extend([f"> **{warning}** (`{result.test_root}`)", ""])
         for item in result.findings:
             lines.extend([f"## {item.title} ({item.severity.value})", "", item.description, "",
-                          f"Evidence: {item.evidence}", "", f"Remediation: {item.remediation}", ""])
+                          f"Evidence: {item.evidence}", "", f"Remediation: {item.remediation}", "",
+                          f"Confidence: {item.confidence}", "", f"Verify: {item.verify}", "",
+                          f"References: {', '.join(item.references)}", ""])
         return "\n".join(lines).rstrip()
     if output_format != "text":
         raise ValueError(f"Unsupported format: {output_format}")
@@ -58,4 +63,9 @@ def render(result: AuditResult, output_format: str) -> str:
                     lines.append(f"    Evidence: {item.evidence}")
                 if item.remediation:
                     lines.append(f"    Remediation: {item.remediation}")
+                if item.verify:
+                    lines.append(f"    Verify: {item.verify}")
+                lines.append(f"    Confidence: {item.confidence}")
+                if item.references:
+                    lines.append(f"    References: {', '.join(item.references)}")
     return "\n".join(lines)

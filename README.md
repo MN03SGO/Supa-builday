@@ -84,7 +84,7 @@ Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un co
 
 Cada comprobación registra `pass`, `fail` o `unknown`. Su huella combina módulo, identificador de comprobación, objetivo normalizado y elemento revisado. La comparación muestra **new** (nuevo), **regression** (`pass` → `fail`), **persistent** (persiste un fallo; se indica si cambió la severidad), **resolved** (`fail` → `pass`) o **unknown** (no se pudo verificar un fallo anterior). Una comprobación sin resultado en la segunda ejecución queda como desconocida, incluso si el módulo terminó correctamente. Los errores de módulo de la segunda ejecución aparecen en una sección independiente.
 
-Al abrir una base de datos anterior, CyberMirror la migra a la versión 3 y conserva sus hallazgos. Solo recupera estados respaldados por los datos existentes; no supone que una comprobación ausente haya pasado.
+Al abrir una base de datos anterior, CyberMirror la migra a la versión 4 y conserva sus hallazgos. Solo recupera estados respaldados por los datos existentes; no supone que una comprobación ausente haya pasado.
 
 La huella no demuestra que un problema se haya corregido: refleja únicamente las comprobaciones que se pudieron realizar en ambas ejecuciones.
 
@@ -108,17 +108,25 @@ cybermirror diff --format json > cambios.json
 | 0 | Ejecución correcta; no se alcanzó el umbral solicitado. |
 | 1 | Se alcanzó el umbral de hallazgos o la condición de `diff`. |
 | 2 | Argumentos, selección de ejecuciones o comparación inválidos. |
-| 3 | Error o revisión incompleta de módulo, archivo o almacenamiento. |
+| 3 | Error de módulo, de conexión web, de archivo de informe o de almacenamiento. |
 | 4 | El motor rechazó el objetivo por alcance ausente, inválido o insuficiente. |
 
-Los errores de ejecución tienen prioridad sobre los umbrales. Una respuesta HTTP que no pueda obtenerse deja incompleta la revisión de encabezados y devuelve 3.
+Los errores de ejecución tienen prioridad sobre los umbrales. Un resultado `unknown` por sí solo no convierte el módulo Linux en error; una respuesta HTTP que no pueda obtenerse sí devuelve 3.
 
 ## Qué comprueba y qué no
 
 - **Web:** realiza una petición GET sin seguir redirecciones; revisa HTTPS, el certificado TLS y la presencia de algunos encabezados. La presencia de un encabezado no demuestra que su configuración sea efectiva.
-- **Linux:** revisa permisos básicos de `/etc/passwd` y `/etc/shadow`, cuenta servicios activos con systemd y consulta actualizaciones APT usando índices locales que pueden estar desactualizados.
+- **Linux:** revisa configuración SSH, cuentas, permisos, parámetros sysctl y, según el perfil, red, firewall, montajes, servicios de seguridad y archivos. Los resultados incluyen severidad, confianza, evidencia, remediación, verificación y referencias.
 - No explora rutas, no ejecuta explotación automática, no identifica todas las vulnerabilidades y no sustituye la revisión humana. No hay importadores ni plugins externos implementados.
 - Los informes y la base de datos pueden revelar información sensible. Restringe su acceso y evita compartirlos sin autorización.
+
+### Perfiles Linux
+
+`cybermirror system --profile basic|standard|deep` selecciona el alcance. `basic` revisa SSH, cuentas, permisos básicos y sysctl; `standard` (predeterminado) añade red, firewall, cron, montajes, auditoría, control de acceso y actualizaciones; `deep` añade un recorrido acotado de archivos y directorios. Sin root, las comprobaciones que requieren privilegios son `unknown`. La lectura alternativa de SSH sin `sshd -T` tiene confianza media y no determina todas las condiciones `Match`. El estado del firewall no demuestra que todas sus reglas sean adecuadas; la clasificación de cuentas de servicio utiliza `UID_MIN` o 1000 por defecto.
+
+El recorrido `deep` inspecciona `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/opt`, `/home`, `/tmp` y `/var/tmp`, sin seguir enlaces simbólicos ni cruzar sistemas de archivos, y excluye montajes de red. Está limitado a 100 000 entradas y 5 segundos; si alcanza un límite o no puede leer una ruta, devuelve `unknown`. Otros directorios quedan fuera del alcance.
+
+La lista base predeterminada de SUID/SGID para Debian/Ubuntu contiene `/usr/bin/passwd`, `/usr/bin/su`, `/usr/bin/sudo`, `/usr/bin/mount`, `/usr/bin/umount`, `/usr/bin/chsh`, `/usr/bin/chfn`, `/usr/bin/gpasswd`, `/usr/bin/newgrp`, `/usr/lib/openssh/ssh-keysign` y `/usr/lib/dbus-1.0/dbus-daemon-launch-helper`. Para reemplazarla, pasa `--suid-allowlist ARCHIVO` con una ruta absoluta por línea y comentarios opcionales con `#`. Una lista ausente o inválida produce `unknown`; adapta la base a tu distribución.
 
 ## Desarrollo
 
