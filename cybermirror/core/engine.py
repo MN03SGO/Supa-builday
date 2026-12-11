@@ -3,14 +3,14 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Protocol
 
-from .models import AuditResult, Finding, ModuleError, ModuleRun, utc_now
+from .models import AuditResult, Finding, ModuleError, ModuleIssue, ModuleRun, utc_now
 from .scope import check_scope
 
 
 class AuditModule(Protocol):
     name: str
 
-    def scan(self, target: str) -> Iterable[Finding | dict[str, Any]]: ...
+    def scan(self, target: str) -> Iterable[Finding | ModuleIssue | dict[str, Any]]: ...
 
 
 class AuditEngine:
@@ -35,8 +35,12 @@ class AuditEngine:
         for name in selected:
             before_errors = len(result.errors)
             before_findings = len(result.findings)
+            issues = []
             try:
                 for item in self._modules[name].scan(target):
+                    if isinstance(item, ModuleIssue):
+                        issues.append(item.message)
+                        continue
                     try:
                         # Override provenance: a module cannot claim another module or target.
                         data = item.model_dump() if isinstance(item, Finding) else dict(item)
@@ -50,8 +54,9 @@ class AuditEngine:
             # Incomplete checks cannot safely prove that earlier findings disappeared.
             incomplete = any(f.check_id.endswith("_unavailable") or f.check_id == "web.http_failed"
                              for f in result.findings[before_findings:])
-            status = "error" if errors or incomplete else "ok"
-            message = "; ".join(e.message for e in errors) if errors else ("One or more checks were unavailable" if incomplete else None)
+            status = "error" if errors or issues or incomplete else "ok"
+            messages = [e.message for e in errors] + issues
+            message = "; ".join(messages) if messages else ("One or more checks were unavailable" if incomplete else None)
             result.module_runs.append(ModuleRun(module=name, status=status, error=message))
         result.completed_at = utc_now()
         return result

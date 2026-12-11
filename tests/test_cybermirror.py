@@ -102,7 +102,9 @@ def test_connection_failure(monkeypatch):
         def __exit__(self, *args): pass
         def stream(self, *args, **kwargs): raise httpx.ConnectError("unreachable")
     monkeypatch.setattr(httpx, "Client", Client)
-    assert any(f["title"] == "HTTP request failed" for f in WebSecurityInspector().scan("http://localhost/"))
+    from cybermirror.core.models import ModuleIssue
+    assert any(isinstance(f, ModuleIssue) and "HTTP request failed" in f.message
+               for f in WebSecurityInspector().scan("http://localhost/"))
 
 
 def test_system_module():
@@ -162,8 +164,9 @@ def test_https_rejects_self_signed_certificate(tmp_path):
     try:
         results = WebSecurityInspector().scan(f"https://localhost:{httpd.server_port}/")
         assert any(f["title"] == "TLS certificate verification failed" for f in results)
-        assert any(f["title"] == "HTTP request failed" for f in results)
-        assert not any(f["title"] == "HTTP response received" for f in results)
+        from cybermirror.core.models import ModuleIssue
+        assert any(isinstance(f, ModuleIssue) and "HTTP request failed" in f.message for f in results)
+        assert not any(isinstance(f, dict) and f["title"] == "HTTP response received" for f in results)
     finally:
         httpd.shutdown()
         thread.join()

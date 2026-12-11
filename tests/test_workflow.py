@@ -1,4 +1,6 @@
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 import httpx
 from typer.testing import CliRunner
@@ -60,3 +62,43 @@ def test_partial_scan_reports_error_and_does_not_claim_resolution(monkeypatch, t
     changes = json.loads(diff.stdout)["changes"]
     assert any(row["status"] == "unknown" and row["before"]["check_id"] == "web.content_security_policy_missing"
                for row in changes if row["before"])
+    assert not any(item["after"] and item["after"]["check_id"] == "web.http_failed" for item in changes)
+    assert "HTTP request failed" in json.loads(diff.stdout)["module_errors"][0]["error"]
+
+
+def test_server_stops_connection_error_is_not_a_finding(tmp_path):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    target = f"http://127.0.0.1:{server.server_port}/"
+    db = str(tmp_path / "history.db")
+    runner = CliRunner()
+    try:
+        first = runner.invoke(app, ["scan", target, "--db", db, "--format", "json"])
+        assert first.exit_code == 0, first.output
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+    second = runner.invoke(app, ["scan", target, "--db", db, "--format", "json"])
+    assert second.exit_code == 3, second.output
+    report = json.loads(second.stdout)
+    assert not any(item["check_id"] == "web.http_failed" for item in report["findings"])
+    assert report["errors"] == []
+    assert "HTTP request failed" in report["module_runs"][0]["error"]
+    diff = runner.invoke(app, ["diff", "--db", db, "--format", "json"])
+    result = json.loads(diff.stdout)
+    headers = [c for c in result["changes"] if c["before"] and c["before"]["check_id"].endswith("_missing")]
+    assert headers and all(c["status"] == "unknown" for c in headers)
+    assert any(c["status"] == "persistent" and c["before"]["check_id"] == "web.http_unencrypted"
+               for c in result["changes"] if c["before"])
+    text = runner.invoke(app, ["diff", "--db", db]).stdout
+    assert "Módulos con error:" in text and "HTTP request failed" in text
