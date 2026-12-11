@@ -1116,3 +1116,27 @@ def test_iptables_drop_recognizes_explicit_allow(lab):
     assert result.severity.value == "medium"
     assert any("5432" in line and "not reachable" in line for line in result.evidence.splitlines())
     assert any(":22 " in line and "not reachable" not in line for line in result.evidence.splitlines())
+
+
+@pytest.mark.parametrize(("privileged", "profiles", "expected"), [
+    (False, '{"profiles": {"profile": "enforce"}}', "unknown"),
+    (True, '{"profiles": {"profile": "enforce"}}', "pass"),
+    (True, '{"profiles": {"profile": "complain"}}', "fail"),
+])
+def test_apparmor_enabled_profile_access(lab, privileged, profiles, expected):
+    root, runner = lab
+    put(root, "/sys/module/apparmor/parameters/enabled", "Y\n")
+    runner.disabled.add("getenforce")
+    original = runner.run
+    def apparmor(args, *, timeout):
+        if args[0] == "aa-status":
+            runner.calls.append((args, timeout))
+            return subprocess.CompletedProcess(args, 0, profiles, "")
+        return original(args, timeout=timeout)
+    runner.run = apparmor
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=privileged).scan("localhost")
+    result = next(item for item in results if item.check_id == "sys.kernel.mac_enforcement")
+    assert result.status == expected
+    if not privileged:
+        assert result.evidence == "AppArmor enabled; profile modes require root"
+        assert not any(args[0] == "aa-status" for args, _ in runner.calls)

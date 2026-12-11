@@ -1059,6 +1059,13 @@ SERVICE_RULES = (
 
 
 def mac_enforcement(ctx):
+    if not ctx.privileged:
+        try:
+            enabled = ctx.read("/sys/module/apparmor/parameters/enabled").strip().upper()
+        except (OSError, UnicodeError, Unknown):
+            enabled = ""
+        if enabled == "Y":
+            return "unknown", "AppArmor enabled; profile modes require root"
     negative, uncertainty = [], []
     if ctx.inspector.runner.which("aa-status"):
         try:
