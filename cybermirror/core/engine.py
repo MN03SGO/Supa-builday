@@ -3,14 +3,14 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Protocol
 
-from .models import AuditResult, Finding, ModuleError, ModuleIssue, ModuleRun, utc_now
+from .models import AuditResult, CheckResult, Finding, ModuleError, ModuleIssue, ModuleRun, utc_now
 from .scope import check_scope
 
 
 class AuditModule(Protocol):
     name: str
 
-    def scan(self, target: str) -> Iterable[Finding | ModuleIssue | dict[str, Any]]: ...
+    def scan(self, target: str) -> Iterable[CheckResult | Finding | ModuleIssue | dict[str, Any]]: ...
 
 
 class AuditEngine:
@@ -34,8 +34,8 @@ class AuditEngine:
         result = AuditResult(target=target)
         for name in selected:
             before_errors = len(result.errors)
-            before_findings = len(result.findings)
             issues = []
+            seen = set()
             try:
                 for item in self._modules[name].scan(target):
                     if isinstance(item, ModuleIssue):
@@ -43,20 +43,35 @@ class AuditEngine:
                         continue
                     try:
                         # Override provenance: a module cannot claim another module or target.
-                        data = item.model_dump() if isinstance(item, Finding) else dict(item)
-                        data.update(module=name, target=target)
-                        result.findings.append(Finding.model_validate(data))
+                        if isinstance(item, CheckResult):
+                            data = item.model_dump()
+                            data["module"] = name
+                            if data["finding"]:
+                                data["finding"].update(module=name, target=target)
+                            check = CheckResult.model_validate(data)
+                        else:
+                            data = item.model_dump() if isinstance(item, Finding) else dict(item)
+                            data.update(module=name, target=target)
+                            finding = Finding.model_validate(data)
+                            check = CheckResult(module=name, check_id=finding.check_id, subject=finding.subject,
+                                                status="fail", finding=finding)
+                        key = (check.check_id, check.subject)
+                        if key in seen:
+                            raise ValueError("Duplicate check identity")
+                        seen.add(key)
+                        result.check_results.append(check)
+                        if check.finding:
+                            result.findings.append(check.finding)
+                        if check.status == "unknown":
+                            issues.append(f"{check.check_id} ({check.subject}): {check.detail or 'unknown'}")
                     except (ValueError, TypeError) as exc:
                         result.errors.append(ModuleError(module=name, message=f"Invalid finding: {exc}"))
             except Exception as exc:
                 result.errors.append(ModuleError(module=name, message=f"Module failed: {type(exc).__name__}: {exc}"))
             errors = result.errors[before_errors:]
-            # Incomplete checks cannot safely prove that earlier findings disappeared.
-            incomplete = any(f.check_id.endswith("_unavailable") or f.check_id == "web.http_failed"
-                             for f in result.findings[before_findings:])
-            status = "error" if errors or issues or incomplete else "ok"
+            status = "error" if errors or issues else "ok"
             messages = [e.message for e in errors] + issues
-            message = "; ".join(messages) if messages else ("One or more checks were unavailable" if incomplete else None)
+            message = "; ".join(messages) if messages else None
             result.module_runs.append(ModuleRun(module=name, status=status, error=message))
         result.completed_at = utc_now()
         return result

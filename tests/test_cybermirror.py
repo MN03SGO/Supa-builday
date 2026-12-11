@@ -61,10 +61,10 @@ def test_invalid_urls(url):
 
 def test_headers_and_csp_frame_ancestors():
     headers = httpx.Headers({"Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Strict-Transport-Security": "max-age=31536000"})
-    assert inspect_headers("https://example.test/", headers) == []
+    assert all(item.status == "pass" for item in inspect_headers("https://example.test/", headers))
     missing = inspect_headers("https://example.test/", httpx.Headers({"Content-Security-Policy": "default-src 'none'"}))
-    assert any(f["title"] == "Missing framing protection" for f in missing)
-    assert all(f["severity"] != "critical" for f in missing)
+    assert any(f.finding and f.finding.title == "Missing framing protection" for f in missing)
+    assert all(not f.finding or f.finding.severity != "critical" for f in missing)
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ def test_cli_scan_and_json(server, tmp_path):
     result = CliRunner().invoke(app, ["scan", server, "--output", str(output)])
     assert result.exit_code == 0, result.output
     report = AuditResult.model_validate(json.loads(output.read_text()))
-    assert any(f.title == "HTTP response received" and "200" in f.evidence for f in report.findings)
+    assert any(c.check_id == "web.http_response" and c.status == "pass" and "200" in c.detail for c in report.check_results)
     assert not any(f.title == "Missing framing protection" for f in report.findings)
     assert "MEDIUM" in result.output
 
@@ -112,7 +112,7 @@ def test_system_module():
     result.register(SystemSecurityInspector())
     audit = result.run("localhost")
     assert not audit.errors
-    assert audit.findings
+    assert audit.check_results
     assert all(f.module == "system_inspector" for f in audit.findings)
 
 
@@ -132,8 +132,8 @@ def test_tls_invalid_certificate_is_reported(monkeypatch):
         raise ssl.SSLCertVerificationError("certificate verify failed")
     monkeypatch.setattr(scanner.socket, "create_connection", invalid)
     result = scanner.inspect_tls("https://localhost/")
-    assert result[0]["title"] == "TLS certificate verification failed"
-    assert result[0]["severity"] == "high"
+    assert result[0].finding.title == "TLS certificate verification failed"
+    assert result[0].finding.severity == "high"
 
 
 
@@ -163,7 +163,7 @@ def test_https_rejects_self_signed_certificate(tmp_path):
     thread.start()
     try:
         results = WebSecurityInspector().scan(f"https://localhost:{httpd.server_port}/")
-        assert any(f["title"] == "TLS certificate verification failed" for f in results)
+        assert any(getattr(f, "finding", None) and f.finding.title == "TLS certificate verification failed" for f in results)
         from cybermirror.core.models import ModuleIssue
         assert any(isinstance(f, ModuleIssue) and "HTTP request failed" in f.message for f in results)
         assert not any(isinstance(f, dict) and f["title"] == "HTTP response received" for f in results)
@@ -267,7 +267,7 @@ def test_scan_threshold_still_writes_report(server, tmp_path):
     result = CliRunner().invoke(app, ["scan", server, "--output", str(path), "--fail-on", "medium"])
     assert result.exit_code == 1, result.output
     audit = AuditResult.model_validate_json(path.read_text(encoding="utf-8"))
-    assert any(f.title == "HTTP response received" for f in audit.findings)
+    assert any(c.check_id == "web.http_response" and c.status == "pass" for c in audit.check_results)
 
 
 def test_system_threshold(monkeypatch):

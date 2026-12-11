@@ -6,7 +6,7 @@ from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def utc_now() -> datetime:
@@ -50,6 +50,28 @@ class ModuleError(BaseModel):
     message: str
 
 
+class CheckResult(BaseModel):
+    """The outcome of one identified check, with a finding only on failure."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    module: str = Field(min_length=1)
+    check_id: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    status: Literal["pass", "fail", "unknown"]
+    finding: Finding | None = None
+    detail: str = ""
+
+    @model_validator(mode="after")
+    def validate_finding(self):
+        if (self.status == "fail") != (self.finding is not None):
+            raise ValueError("A finding is required exactly when status is fail")
+        if self.finding and (self.finding.module, self.finding.check_id, self.finding.subject) != (
+            self.module, self.check_id, self.subject
+        ):
+            raise ValueError("Finding identity must match the check")
+        return self
+
+
 class ModuleIssue(BaseModel):
     """A partial check failure that leaves other results usable."""
     message: str
@@ -67,6 +89,7 @@ class AuditResult(BaseModel):
     started_at: datetime = Field(default_factory=utc_now)
     completed_at: datetime = Field(default_factory=utc_now)
     findings: list[Finding] = Field(default_factory=list)
+    check_results: list[CheckResult] = Field(default_factory=list)
     errors: list[ModuleError] = Field(default_factory=list)
     module_runs: list[ModuleRun] = Field(default_factory=list)
 
@@ -89,5 +112,9 @@ def normalize_target(target: str) -> str:
 
 def fingerprint(finding: Finding) -> str:
     """Hash a stable, unambiguous identity without mutable finding details."""
-    identity = [finding.module, finding.check_id, normalize_target(finding.target), finding.subject]
+    return check_fingerprint(finding.module, finding.check_id, finding.target, finding.subject)
+
+
+def check_fingerprint(module: str, check_id: str, target: str, subject: str) -> str:
+    identity = [module, check_id, normalize_target(target), subject]
     return sha256("|".join(identity).encode("utf-8")).hexdigest()

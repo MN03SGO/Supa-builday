@@ -80,13 +80,15 @@ Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un co
 
 `history [--target OBJETIVO] [--limit N] [--db RUTA]` muestra primero las ejecuciones más recientes. `diff [A B] [--target OBJETIVO] [--format text|json] [--db RUTA]` compara dos IDs o etiquetas, con A anterior a B. Sin A y B, compara las dos últimas ejecuciones del objetivo indicado o del objetivo de la ejecución más reciente. Ambas deben corresponder al mismo objetivo normalizado.
 
-La comparación identifica los hallazgos por una huella que combina módulo, identificador de comprobación, objetivo normalizado y elemento revisado. Los resultados pueden ser **new** (nuevo), **persistent** (persistente; se indica si cambió la severidad), **resolved** (resuelto) o **unknown** (desconocido). Si el módulo falló, se omitió o no consta en la segunda ejecución, un hallazgo ausente queda como desconocido. Una comprobación parcial marca el módulo como incompleto para evitar resoluciones falsas.
+Cada comprobación registra `pass`, `fail` o `unknown`. Su huella combina módulo, identificador de comprobación, objetivo normalizado y elemento revisado. La comparación muestra **new** (nuevo), **regression** (`pass` → `fail`), **persistent** (persiste un fallo; se indica si cambió la severidad), **resolved** (`fail` → `pass`) o **unknown** (no se pudo verificar un fallo anterior). Una comprobación sin resultado en la segunda ejecución queda como desconocida, incluso si el módulo terminó correctamente. Los errores de módulo de la segunda ejecución aparecen en una sección independiente.
+
+Al abrir una base de datos anterior, CyberMirror la migra a la versión 2 y conserva sus hallazgos. Solo recupera estados respaldados por los datos existentes; no supone que una comprobación ausente haya pasado.
 
 La huella no demuestra que un problema se haya corregido: refleja únicamente las comprobaciones que se pudieron realizar en ambas ejecuciones.
 
 ## Formatos y uso en scripts
 
-`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`. JSON contiene el informe completo; JSONL emite un hallazgo por línea; SARIF 2.1.0 contiene los hallazgos como resultados. El texto es el formato por defecto. Los resultados van a stdout; los errores y mensajes de progreso van a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. El texto solo usa color en una terminal y respeta `NO_COLOR`.
+`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`. JSON contiene el informe completo y todos los estados; los demás formatos muestran únicamente las comprobaciones `fail` como hallazgos. JSONL emite un hallazgo por línea y SARIF 2.1.0 contiene los hallazgos como resultados. El texto es el formato por defecto. Los resultados van a stdout; los errores y mensajes de progreso van a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. El texto solo usa color en una terminal y respeta `NO_COLOR`.
 
 ```bash
 cybermirror scan http://127.0.0.1:8000 --format jsonl | jq .
@@ -97,7 +99,7 @@ cybermirror diff --format json > cambios.json
 
 `--output` guarda el informe completo en JSON con independencia del formato de stdout. Los informes de versiones anteriores que carecen de `check_id` o `subject` no son compatibles con el nuevo modelo; conserva una copia si necesitas consultarlos con una versión anterior.
 
-`--fail-on` en `scan`, `system` y `report` acepta una severidad: `informational`, `low`, `medium`, `high` o `critical`. En `report`, el umbral se aplica después de `--severity`. `diff` devuelve 1 si hay hallazgos nuevos; con `--fail-on any`, también si hay persistentes. Los desconocidos no se consideran resueltos.
+`--fail-on` en `scan`, `system` y `report` acepta una severidad: `informational`, `low`, `medium`, `high` o `critical`. En `report`, el umbral se aplica después de `--severity`. `diff` devuelve 1 si hay hallazgos nuevos o regresiones; con `--fail-on any`, también si hay persistentes. Los desconocidos no se consideran resueltos.
 
 | Código | Significado |
 | --- | --- |

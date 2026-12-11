@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 
 from cybermirror import __version__
-from cybermirror.core.models import AuditResult, fingerprint, normalize_target
+from cybermirror.core.models import AuditResult, CheckResult, check_fingerprint, fingerprint, normalize_target
 
 
 class DuplicateLabelError(ValueError):
@@ -41,6 +41,48 @@ CREATE INDEX idx_findings_fp ON findings(fingerprint);
 """
 
 
+CHECK_SCHEMA = """
+CREATE TABLE check_results (
+ run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+ fingerprint TEXT NOT NULL, module TEXT NOT NULL, check_id TEXT NOT NULL,
+ subject TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pass','fail','unknown')),
+ detail TEXT NOT NULL DEFAULT '', PRIMARY KEY (run_id, fingerprint)
+);
+"""
+
+
+def migrate_checks(db: sqlite3.Connection) -> None:
+    """Backfill only statuses explicitly supported by old evidence; preserve old findings."""
+    rows = db.execute("""SELECT f.run_id, f.module, f.check_id, f.subject, f.severity, r.target
+                         FROM findings f JOIN runs r ON r.id = f.run_id ORDER BY f.id""").fetchall()
+    mapping = {
+        "sys.permissions_checked": ("sys.unsafe_permissions", "pass"),
+        "sys.permissions_unavailable": ("sys.unsafe_permissions", "unknown"),
+        "sys.services_unavailable": ("sys.services_inventoried", "unknown"),
+        "sys.updates_unavailable": ("sys.package_updates", "unknown"),
+        "web.http_failed": ("web.http_response", "unknown"),
+        "web.http_response": ("web.http_response", "pass"),
+        "sys.services_inventoried": ("sys.services_inventoried", "pass"),
+    }
+    for run_id, module, old_id, subject, severity, target in rows:
+        if old_id == "web.tls_verified":
+            entries = [("web.tls_invalid", "pass"), ("web.tls_expiring", "pass")]
+        elif old_id == "web.tls_unavailable":
+            entries = [("web.tls_invalid", "unknown"), ("web.tls_expiring", "unknown")]
+        elif old_id in mapping:
+            entries = [mapping[old_id]]
+        elif old_id == "sys.package_updates" and severity == "informational":
+            entries = [(old_id, "pass")]
+        elif severity != "informational":
+            entries = [(old_id, "fail")]
+        else:
+            continue
+        for check_id, status in entries:
+            fp = check_fingerprint(module, check_id, target, subject)
+            db.execute("INSERT OR IGNORE INTO check_results VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (run_id, fp, module, check_id, subject, status, "Imported from version 1"))
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
     path = database_path(path)
     if not path.parent.exists():
@@ -60,7 +102,19 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             db.executescript("BEGIN;\n" + SCHEMA + "\nPRAGMA user_version = 1;\nCOMMIT;")
-        elif version != 1:
+            version = 1
+        if version == 1:
+            # execute(), unlike executescript(), keeps the backfill and schema in one transaction.
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                current_version = db.execute("PRAGMA user_version").fetchone()[0]
+                if current_version == 1:
+                    db.execute(CHECK_SCHEMA)
+                    migrate_checks(db)
+                    db.execute("PRAGMA user_version = 2")
+                elif current_version != 2:
+                    raise ValueError(f"Unsupported database version: {current_version}")
+        elif version != 2:
             raise ValueError(f"Unsupported database version: {version}")
         db.row_factory = sqlite3.Row
         return db
@@ -88,13 +142,39 @@ def save_run(result: AuditResult, path: Path | None = None, label: str | None = 
             for module in result.module_runs:
                 db.execute("INSERT INTO module_runs VALUES (?, ?, ?, ?)",
                            (run_id, module.module, module.status, module.error))
-            for item in result.findings:
+            findings = list(result.findings)
+            check_by_identity = {(c.module, c.check_id, c.subject): c for c in result.check_results}
+            for item in findings:
+                if normalize_target(item.target) != target:
+                    raise ValueError("Finding target does not match the run")
+                existing = check_by_identity.get((item.module, item.check_id, item.subject))
+                if existing and (existing.status != "fail" or existing.finding != item):
+                    raise ValueError("Finding conflicts with its check result")
+            present = {(item.module, item.check_id, item.subject) for item in findings}
+            for checked in result.check_results:
+                if checked.finding and normalize_target(checked.finding.target) != target:
+                    raise ValueError("Finding target does not match the run")
+                if checked.finding and (checked.module, checked.check_id, checked.subject) not in present:
+                    findings.append(checked.finding)
+                    present.add((checked.module, checked.check_id, checked.subject))
+            for item in findings:
                 data = json.dumps({"description": item.description, "evidence": item.evidence,
                                    "remediation": item.remediation}, ensure_ascii=False)
                 db.execute("""INSERT INTO findings(run_id, fingerprint, module, check_id, subject, severity,
                                title, data, schema_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                            (run_id, fingerprint(item), item.module, item.check_id, item.subject,
                             item.severity.value, item.title, data, item.schema_version))
+            checks = list(result.check_results)
+            # Reports created by older callers can contain findings without check results.
+            known = {(c.module, c.check_id, c.subject) for c in checks}
+            for item in findings:
+                if (item.module, item.check_id, item.subject) not in known:
+                    checks.append(CheckResult(module=item.module, check_id=item.check_id, subject=item.subject,
+                                              status="fail", finding=item))
+            for item in checks:
+                fp = check_fingerprint(item.module, item.check_id, result.target, item.subject)
+                db.execute("INSERT INTO check_results VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (run_id, fp, item.module, item.check_id, item.subject, item.status, item.detail))
         return run_id
     finally:
         db.close()
