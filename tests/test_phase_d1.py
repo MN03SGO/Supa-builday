@@ -129,6 +129,18 @@ def test_config_world_writable_warns(tmp_path):
     assert any("world-writable" in w for w in loaded.warnings)
 
 
+def test_config_allowed_listener_ports_supports_ranges(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('allowed_listener_ports = [80, "443", "1714-1716"]\n')
+    loaded = load_user_config(cfg)
+    assert loaded.values["allowed_listener_ports"] == [80, 443, 1714, 1715, 1716]
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text('allowed_listener_ports = ["2000-1000"]\n')
+    with pytest.raises(UserConfigError, match="invalid port range"):
+        load_user_config(bad)
+
+
 # --- D1.2: Suppressions ---
 
 def test_suppression_validation_rules():
@@ -245,3 +257,4 @@ def test_suppressions_in_outputs_fail_on_diff_and_db_unchanged(tmp_path):
     assert diff_cli.exit_code == 0
     assert "SUPPRESSED:" in diff_cli.stdout
     assert "RESOLVED:" not in diff_cli.stdout
+

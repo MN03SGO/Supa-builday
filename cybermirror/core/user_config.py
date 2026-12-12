@@ -115,9 +115,33 @@ def _validate_value(key: str, value: Any, path: Path, text: str) -> Any:
             raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected list of non-empty strings")
         return [item.strip() for item in value]
     if expected == "list_int":
-        if not isinstance(value, list) or any(isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 65535 for item in value):
-            raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected list of ports (1-65535)")
-        return list(value)
+        if not isinstance(value, list):
+            raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected list of ports or ranges")
+        ports: list[int] = []
+        for item in value:
+            if isinstance(item, bool):
+                raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected port (1-65535) or range (e.g. '1714-1764')")
+            if isinstance(item, int):
+                if not 1 <= item <= 65535:
+                    raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: port {item} out of range (1-65535)")
+                ports.append(item)
+            elif isinstance(item, str):
+                text_item = item.strip()
+                if "-" in text_item:
+                    parts = text_item.split("-", 1)
+                    if not all(p.strip().isdecimal() for p in parts):
+                        raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: invalid port range '{item}'")
+                    start, end = int(parts[0].strip()), int(parts[1].strip())
+                    if not (1 <= start <= end <= 65535):
+                        raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: invalid port range '{item}'")
+                    ports.extend(range(start, end + 1))
+                elif text_item.isdecimal() and 1 <= int(text_item) <= 65535:
+                    ports.append(int(text_item))
+                else:
+                    raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: invalid port '{item}'")
+            else:
+                raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected port (1-65535) or range (e.g. '1714-1764')")
+        return sorted(set(ports))
     return value
 
 
