@@ -781,3 +781,55 @@ def test_cookie_evidence_truncates_by_whole_cookie_never_mid_name():
     single = httpx.Headers([("Set-Cookie", "n" * 300 + "=v")])
     only = _by_id(inspect_headers("https://127.0.0.1/", single))["web.cookies_insecure"].finding.evidence
     assert only.startswith("n" * 300 + ": missing") and "more" not in only
+
+
+@pytest.mark.parametrize("value, minimum, status", [
+    ("max-age=31536000", 31536000, "pass"),
+    ("max-age=31536000; includeSubDomains", 31536000, "pass"),
+    ("max-age=20000000; includeSubDomains", 31536000, "fail"),
+    ("max-age=20000000", 15552000, "pass"),
+    ("max-age=15551999; includeSubDomains", 15552000, "fail"),
+    ("includeSubDomains", 31536000, "fail"),
+])
+def test_hsts_fails_only_on_missing_header_or_short_max_age(value, minimum, status):
+    headers = httpx.Headers([("Strict-Transport-Security", value)])
+    item = _by_id(inspect_headers("https://127.0.0.1/", headers, hsts_min_max_age=minimum))[
+        "web.strict_transport_security_missing"]
+    assert item.status == status, item.evidence
+    note = "Note: includeSubDomains is not set; add it only after confirming every subdomain supports HTTPS"
+    if "includeSubDomains" in value:
+        assert "Note:" not in item.evidence
+    else:
+        assert note in item.evidence
+    if status == "fail":
+        assert f"at least {minimum}" in item.finding.remediation
+
+
+def test_hsts_minimum_is_configurable_with_a_180_day_floor(monkeypatch, tmp_path):
+    from cybermirror.cli import main as cli_main
+    from cybermirror.core.user_config import UserConfigError, load_user_config
+
+    assert load_user_config(tmp_path / "missing.toml").values["hsts_min_max_age"] == 31536000
+    config = tmp_path / "config.toml"
+    config.write_text("hsts_min_max_age = 15552000\n", encoding="utf-8")
+    config.chmod(0o600)
+    captured = {}
+
+    class Recorder(WebSecurityInspector):
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            super().__init__(**kwargs)
+
+        def scan(self, target):
+            return []
+
+    monkeypatch.setattr(cli_main, "WebSecurityInspector", Recorder)
+    result = CliRunner().invoke(app, ["scan", "http://127.0.0.1/", "--config", str(config), "--no-save"])
+    assert result.exit_code == 0, result.output
+    assert captured["hsts_min_max_age"] == 15552000
+
+    config.write_text("hsts_min_max_age = 86400\n", encoding="utf-8")
+    with pytest.raises(UserConfigError, match="at least 15552000"):
+        load_user_config(config)
+    with pytest.raises(ValueError, match="at least 15552000"):
+        WebSecurityInspector(hsts_min_max_age=86400)
