@@ -55,3 +55,8 @@ testpaths = ["tests"]
 
 [tool.ruff.lint]
 select = ["E9", "F"]
+
+[tool.bandit]
+# CI runs: bandit -c pyproject.toml -r cybermirror -ll  (fails on any medium or higher finding).
+# No rules are skipped: individual false positives carry a justified `# nosec <ID>` in the code.
+exclude_dirs = ["tests", ".venv", "build", "dist"]

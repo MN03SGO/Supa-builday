@@ -41,11 +41,21 @@ def test_ci_matrix_covers_every_supported_python_from_requires_python():
     assert minors == list(range(minors[0], minors[-1] + 1))
 
 
-def test_security_job_is_separate_and_non_blocking():
+def test_bandit_blocks_on_medium_findings_and_pip_audit_stays_informational():
     security = _workflow()["jobs"]["security"]
-    assert security["continue-on-error"] is True
-    commands = "\n".join(step.get("run", "") for step in security["steps"])
-    assert "bandit" in commands and "pip-audit" in commands
+    assert "continue-on-error" not in security
+    steps = {step.get("name"): step for step in security["steps"]}
+    bandit = steps["Bandit"]
+    assert "continue-on-error" not in bandit
+    assert bandit["run"].startswith("bandit -c pyproject.toml -r cybermirror")
+    assert re.search(r"(^|\s)-ll(\s|$)", bandit["run"]) and "-lll" not in bandit["run"]
+    assert steps["pip-audit"]["continue-on-error"] is True and "pip-audit" in steps["pip-audit"]["run"]
+
+
+def test_bandit_config_skips_no_rules():
+    bandit = _pyproject()["tool"]["bandit"]
+    assert "tests" in bandit["exclude_dirs"]
+    assert not bandit.get("skips") and not bandit.get("tests")
 
 
 def test_actions_are_pinned_to_full_commit_shas_with_the_tag_in_a_comment():

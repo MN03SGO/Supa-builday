@@ -4,7 +4,7 @@ Gracias por ayudar a construir CyberMirror. Abre un issue para propuestas grande
 
 1. Crea un entorno virtual e instala `python -m pip install -e '.[dev]'`.
 2. Añade pruebas locales, sin depender de servicios externos, para cada cambio de comportamiento.
-3. Ejecuta `pytest -q` y `ruff check .`; la CI ejecuta ambos en Python 3.11–3.14.
+3. Ejecuta `pytest -q` y `ruff check .`; la CI ejecuta ambos en Python 3.11–3.14. También ejecuta `bandit -c pyproject.toml -r cybermirror scripts -ll`, que falla ante cualquier hallazgo de severidad media o superior. Un falso positivo se justifica con un `# nosec <ID> # - <motivo>` en la línea concreta, nunca con un skip global.
 4. Si cambias el catálogo de comprobaciones, regenera la tabla de los README con `python scripts/gen_checks_doc.py` (un test falla si está desactualizada).
 5. Añade una entrada en `[Unreleased]` de [CHANGELOG.md](CHANGELOG.md) si el cambio es visible para el usuario.
 6. Envía un pull request que explique el problema, los cambios y las pruebas.
