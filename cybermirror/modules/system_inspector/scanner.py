@@ -8,9 +8,9 @@ import subprocess
 from pathlib import Path
 from typing import Protocol
 
-from cybermirror.core.checks import check
+from cybermirror.core.checks import CheckSpec, check
 from cybermirror.core.models import CheckResult, local_host_target
-from cybermirror.modules.system_inspector.hardening import all_rules, outcome, run_checks
+from cybermirror.modules.system_inspector.hardening import CIS, PROFILE_LABELS, all_rules, outcome, rule_specs, run_checks
 
 MODULE = "system_inspector"
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
@@ -170,3 +170,21 @@ class SystemSecurityInspector:
                                   self.listener_allowlist, self.suid_baseline, self.service_exceptions,
                                   self.listener_ports, self.listener_processes))
         return results
+
+
+SYSTEM_CHECKS = (
+    CheckSpec(check_id="sys.unsafe_permissions", module=MODULE, title="Unsafe permissions on /etc/passwd or /etc/shadow",
+              severity="high", confidence="high", requires_root=False, enabled_by=PROFILE_LABELS["basic"],
+              verify="stat -c '%a %U:%G' /etc/passwd /etc/shadow",
+              remediation="Run chmod 644 /etc/passwd and chmod 640 /etc/shadow.", references=CIS,
+              subject="/etc/passwd, /etc/shadow"),
+    CheckSpec(check_id="sys.package_updates", module=MODULE, title="Pending package updates", severity="low",
+              confidence="medium", requires_root=False, enabled_by=PROFILE_LABELS["standard"],
+              verify="apt list --upgradable",
+              remediation="Review the packages and run sudo apt update && sudo apt upgrade using your change process.",
+              references=CIS, subject="apt"),
+)
+
+
+def check_specs() -> list[CheckSpec]:
+    return [*SYSTEM_CHECKS[:1], *rule_specs(), *SYSTEM_CHECKS[1:]]

@@ -30,7 +30,7 @@ from cybermirror.core.suppressions import (
     writable_warning,
 )
 from cybermirror.core.user_config import UserConfigError, load_user_config
-from cybermirror.modules.catalog import BUILTIN_MODULES
+from cybermirror.modules.catalog import BUILTIN_MODULES, all_check_specs, render_checks
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
 
@@ -41,6 +41,12 @@ class ReportFormat(str, Enum):
     JSONL = "jsonl"
     MD = "md"
     SARIF = "sarif"
+
+
+class ChecksFormat(str, Enum):
+    TEXT = "text"
+    MD = "md"
+    JSON = "json"
 
 
 class DiffFormat(str, Enum):
@@ -65,6 +71,15 @@ config_app = typer.Typer(no_args_is_help=True, help="Inspect effective CyberMirr
 app.add_typer(config_app, name="config")
 suppress_app = typer.Typer(no_args_is_help=True, help="Manage accepted-risk suppressions.")
 app.add_typer(suppress_app, name="suppress")
+checks_app = typer.Typer(no_args_is_help=True, help="Describe the built-in checks.")
+app.add_typer(checks_app, name="checks")
+
+
+@checks_app.command("list")
+def checks_list(output_format: ChecksFormat = typer.Option(ChecksFormat.TEXT, "--format",
+                                                           help="Output format: text, md or json.")) -> None:
+    """List every check with its module, default severity, confidence, privileges, activation and verify command."""
+    typer.echo(render_checks(all_check_specs(), output_format.value))
 
 
 @config_app.command("show")
