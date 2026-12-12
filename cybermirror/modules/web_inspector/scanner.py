@@ -142,6 +142,14 @@ def _origin(url: str) -> tuple[str, str, int]:
     return scheme, host, port
 
 
+def _is_html_content_type(headers: httpx.Headers) -> tuple[bool, str]:
+    raw = headers.get("content-type", "").strip()
+    if not raw:
+        return True, ""
+    media_type = raw.split(";", 1)[0].strip().lower()
+    if media_type in ("text/html", "application/xhtml+xml"):
+        return True, media_type
+    return False, media_type
 def _parse_csp(value: str) -> dict[str, list[str]]:
     directives: dict[str, list[str]] = {}
     for raw in value.split(";"):
@@ -200,6 +208,11 @@ def _evaluate_csp(target: str, headers: httpx.Headers | None) -> CheckResult:
         return check(MODULE, target, "web.content_security_policy_missing", "content-security-policy", "unknown",
                      title="Weak or missing Content-Security-Policy", severity="medium", confidence="high",
                      detail="HTTP response unavailable", verify=verify, references=CSP_REFS)
+    is_html, ctype = _is_html_content_type(headers)
+    if not is_html:
+        return check(MODULE, target, "web.content_security_policy_missing", "content-security-policy", "unknown",
+                     title="Weak or missing Content-Security-Policy", severity="medium", confidence="high",
+                     detail=f"not applicable to {_safe_clip(ctype, 60)}", verify=verify, references=CSP_REFS)
     raw = headers.get("content-security-policy", "").strip()
     if not raw:
         return check(MODULE, target, "web.content_security_policy_missing", "content-security-policy", "fail",
@@ -243,6 +256,11 @@ def _evaluate_permissions_policy(target: str, headers: httpx.Headers | None) -> 
         return check(MODULE, target, "web.permissions_policy_missing", "permissions-policy", "unknown",
                      title="Weak or missing Permissions-Policy", severity="low", confidence="medium",
                      detail="HTTP response unavailable", verify=verify, references=PERMISSIONS_REFS)
+    is_html, ctype = _is_html_content_type(headers)
+    if not is_html:
+        return check(MODULE, target, "web.permissions_policy_missing", "permissions-policy", "unknown",
+                     title="Weak or missing Permissions-Policy", severity="low", confidence="medium",
+                     detail=f"not applicable to {_safe_clip(ctype, 60)}", verify=verify, references=PERMISSIONS_REFS)
     raw = headers.get("permissions-policy", "").strip()
     if not raw or not re.search(r"[a-zA-Z0-9-]+\s*=\s*\([^)]*\)", raw):
         return check(MODULE, target, "web.permissions_policy_missing", "permissions-policy", "fail",
@@ -314,6 +332,11 @@ def _evaluate_framing(target: str, headers: httpx.Headers | None) -> CheckResult
         return check(MODULE, target, "web.framing_missing", "framing", "unknown",
                      title="Weak or missing framing protection", severity="medium", confidence="high",
                      detail="HTTP response unavailable", verify=verify, references=FRAMING_REFS)
+    is_html, ctype = _is_html_content_type(headers)
+    if not is_html:
+        return check(MODULE, target, "web.framing_missing", "framing", "unknown",
+                     title="Weak or missing framing protection", severity="medium", confidence="high",
+                     detail=f"not applicable to {_safe_clip(ctype, 60)}", verify=verify, references=FRAMING_REFS)
     xfo = headers.get("x-frame-options", "").strip()
     xfo_valid = xfo.upper() in ("DENY", "SAMEORIGIN")
     csp = headers.get("content-security-policy", "")
@@ -417,7 +440,7 @@ def _evaluate_cors(target: str, headers: httpx.Headers | None) -> CheckResult:
     verify = f"curl -sI {target} | grep -i access-control-allow"
     if headers is None:
         return check(MODULE, target, "web.cors_permissive", "access-control-allow-origin", "unknown",
-                     title="Permissive CORS policy with credentials", severity="high", confidence="high",
+                     title="Permissive CORS policy", severity="high", confidence="high",
                      detail="HTTP response unavailable", verify=verify, references=CORS_REFS)
     acao = headers.get("access-control-allow-origin", "").strip()
     acac = headers.get("access-control-allow-credentials", "").strip().lower()
@@ -429,9 +452,25 @@ def _evaluate_cors(target: str, headers: httpx.Headers | None) -> CheckResult:
                      evidence="Access-Control-Allow-Origin: *; Access-Control-Allow-Credentials: true",
                      remediation="Return an explicit allowlisted origin instead of '*' when Access-Control-Allow-Credentials is true.",
                      verify=verify, references=CORS_REFS)
+    if acao == "*":
+        return check(MODULE, target, "web.cors_permissive", "access-control-allow-origin", "fail",
+                     title="Wildcard CORS policy",
+                     description="Access-Control-Allow-Origin is '*' without credentials; review whether public access is intended.",
+                     severity="low", confidence="high",
+                     evidence="Access-Control-Allow-Origin: *",
+                     remediation="Restrict Access-Control-Allow-Origin to explicit trusted origins if the resource is not intentionally public.",
+                     verify=verify, references=CORS_REFS)
+    if acao and acac == "true":
+        return check(MODULE, target, "web.cors_permissive", "access-control-allow-origin", "fail",
+                     title="CORS policy allows credentials with origin reflection risk",
+                     description="Access-Control-Allow-Credentials is true alongside a specific Access-Control-Allow-Origin header; verify it is strictly allowlisted.",
+                     severity="high", confidence="medium",
+                     evidence=f"Access-Control-Allow-Origin: {_safe_clip(acao, 60)}; Access-Control-Allow-Credentials: true",
+                     remediation="Verify Access-Control-Allow-Origin is matched against a strict server-side allowlist and include Vary: Origin.",
+                     verify=verify, references=CORS_REFS)
     detail = f"ACAO: {_safe_clip(acao)}" if acao else "No permissive CORS headers returned"
     return check(MODULE, target, "web.cors_permissive", "access-control-allow-origin", "pass",
-                 title="Permissive CORS policy with credentials", severity="high", confidence="high",
+                 title="Permissive CORS policy", severity="high", confidence="high",
                  detail=detail, verify=verify, references=CORS_REFS)
 
 

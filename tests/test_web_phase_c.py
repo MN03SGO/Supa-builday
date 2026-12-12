@@ -410,3 +410,24 @@ def test_output_escapes_terminal_and_markdown_injection(fmt):
         else:
             json.loads(rendered)
 
+
+def test_non_html_skips_csp_framing_permissions_and_cors_wildcard_is_low():
+    headers = httpx.Headers([
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Access-Control-Allow-Origin", "*"),
+    ])
+    checks = _by_id(inspect_headers("https://127.0.0.1/api", headers))
+    for ident in ("web.content_security_policy_missing", "web.framing_missing", "web.permissions_policy_missing"):
+        assert checks[ident].status == "unknown"
+        assert "not applicable to application/json" in checks[ident].detail
+    assert checks["web.cors_permissive"].status == "fail"
+    assert checks["web.cors_permissive"].finding.severity.value == "low"
+
+    reflected = httpx.Headers([
+        ("Access-Control-Allow-Origin", "https://app.example.test"),
+        ("Access-Control-Allow-Credentials", "true"),
+    ])
+    ref_checks = _by_id(inspect_headers("https://127.0.0.1/api", reflected))
+    assert ref_checks["web.cors_permissive"].status == "fail"
+    assert ref_checks["web.cors_permissive"].finding.severity.value == "high"
+
