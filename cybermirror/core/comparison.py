@@ -20,7 +20,7 @@ def history(path: Path | None = None, target: str | None = None, limit: int = 20
 
 
 def compare(path: Path | None = None, older: str | None = None, newer: str | None = None,
-            target: str | None = None) -> dict:
+            target: str | None = None, suppressions: list | None = None) -> dict:
     db = connect(path)
     try:
         if bool(older) != bool(newer):
@@ -101,8 +101,18 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
             for row in (before, after):
                 if row is not None:
                     row["data"] = json.loads(row["data"])
+            suppression = None
+            if suppressions and (after_check or before_check):
+                ref = after_check or before_check
+                for entry in suppressions:
+                    if entry.matches(ref["check_id"], ref["subject"], a["target"]):
+                        suppression = entry
+                        break
+            if suppression is not None and status in ("new", "persistent", "regression", "resolved"):
+                status = "suppressed"
             changes.append({"status": status, "fingerprint": fp, "before": before, "after": after,
                             "before_check": before_check, "after_check": after_check,
+                            "suppression": suppression.to_dict() if suppression is not None else None,
                             "severity_changed": bool(before and after and before["severity"] != after["severity"])})
         return {"target": a["target"], "older": dict(a), "newer": dict(b), "changes": changes,
                 "module_errors": module_errors}
