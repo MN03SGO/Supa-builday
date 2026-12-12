@@ -1,128 +1,93 @@
 # CyberMirror
 
-**Inspecciona, comprende y sigue la evolución de la seguridad de tus sistemas.**
+[English](README.en.md) · **Español**
 
-CyberMirror es una herramienta de código abierto para Linux que ejecuta comprobaciones de seguridad desde la terminal, guarda auditorías locales y permite comparar sus resultados. Está dirigida a desarrolladores, administradores, equipos de seguridad y estudiantes que trabajan sobre sistemas propios o expresamente autorizados.
+**Comprobaciones de seguridad locales y verificables para Linux y servicios web propios, con historial y comparación.**
 
-El motor, la CLI y el historial funcionan localmente y no requieren cuentas ni servicios externos. El inspector web se conecta al objetivo indicado; inspeccionar un sistema remoto requiere conectividad con ese sistema. CyberMirror complementa otras herramientas y no sustituye una auditoría profesional.
+## Qué es
 
-## ¿Por qué CyberMirror?
+CyberMirror es una CLI de código abierto, escrita en Python, que:
 
-Revisar un sistema es solo el primer paso: también hay que entender los hallazgos, saber qué se puede corregir y comprobar qué cambió después. CyberMirror reúne esas tareas en un flujo local que puede usarse desde la terminal o integrarse en scripts.
+- Inspecciona de forma pasiva una URL HTTP(S) autorizada: TLS, redirecciones, cabeceras de seguridad, cookies y CORS.
+- Revisa la configuración de seguridad del equipo Linux local en modo de solo lectura: SSH, cuentas, sudo, sysctl, escuchas de red, firewall, montajes, MAC, auditoría, actualizaciones, cron, SUID/SGID y directorios escribibles por todos.
+- Da a cada comprobación un resultado `pass`, `fail` o `unknown`, con severidad, confianza, evidencia, remediación, un comando `verify` y referencias.
+- Guarda las auditorías en una base de datos SQLite local y compara ejecuciones para detectar hallazgos nuevos, persistentes, resueltos o desconocidos.
+- Genera texto, JSON, JSONL, Markdown y SARIF, con umbrales y códigos de salida pensados para scripts e integración continua.
 
-El proyecto se encuentra en una etapa inicial. Sus comprobaciones son parciales y sus resultados deben interpretarse dentro del alcance de cada revisión.
+Todo funciona localmente: no hay cuentas, telemetría ni servicios externos. El inspector web solo se conecta al objetivo indicado.
 
-## Capacidades actuales
+## Qué no es
 
-- Inspección pasiva de una URL HTTP o HTTPS y comprobaciones básicas del sistema Linux local.
-- Informes con severidad, evidencia y recomendaciones, disponibles en texto, JSON, JSONL, Markdown y SARIF.
-- Historial SQLite local y comparación de hallazgos nuevos, persistentes, resueltos o desconocidos.
-- Archivo de alcance para autorizar explícitamente los objetivos remotos.
-- Umbrales y códigos de salida para utilizar los resultados en scripts y procesos de integración continua.
+- No es un escáner de vulnerabilidades ni un sustituto de una auditoría profesional o de una revisión humana.
+- No explota nada, no hace fuerza bruta ni envía cargas maliciosas. Con `--crawl` solo sigue enlaces del mismo origen con GET y con límites estrictos.
+- No inspecciona otros equipos por SSH ni agentes remotos: `system` revisa solo la máquina donde se ejecuta.
+- No incluye interfaz web, cuentas ni sincronización en la nube. El prototipo inicial con frontend y Supabase se retiró (véase el [CHANGELOG](CHANGELOG.md)).
+- Un `pass` indica que la comprobación concreta no encontró un problema, no que el sistema sea seguro.
 
-Las comprobaciones concretas y sus límites se detallan en [Qué comprueba y qué no](#qué-comprueba-y-qué-no). Las ideas aún no implementadas están en el [roadmap](ROADMAP.md).
+Úsalo solo en sistemas propios o con autorización expresa.
 
 ## Instalación
 
-Requisitos: Linux, Python 3.10 o superior y `pip`. La inspección de servicios y actualizaciones usa `systemd` y APT cuando están disponibles.
+Requisitos: Linux, Python 3.10 o superior y `pip`. Algunas comprobaciones usan herramientas del sistema cuando están disponibles (`ss`, `sshd`, `ufw`, `nft`, `iptables`, `aa-status`, `getenforce`, `auditctl`, `apt`); si faltan, la comprobación queda `unknown`.
 
 ```bash
 git clone https://github.com/MN03SGO/Supa-builday.git
 cd Supa-builday
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+python -m pip install -e .            # uso
+python -m pip install -e '.[dev]'     # desarrollo (pytest, ruff)
 cybermirror --help
 ```
 
 ## Uso rápido
 
-Para probar el flujo con un servicio local de tu propiedad, inicia un servidor en otra terminal:
-
 ```bash
-python3 -m http.server 8000 --bind 127.0.0.1
-```
-
-Después, desde el entorno virtual:
-
-```bash
+# Web: una URL autorizada (loopback no necesita scope)
+python3 -m http.server 8000 --bind 127.0.0.1 &
 cybermirror scan http://127.0.0.1:8000 --label inicial
 cybermirror scan http://127.0.0.1:8000 --label segunda
+cybermirror scan https://app.example --scope ./scope.txt --follow-redirects --profile deep
+
+# Sistema Linux local (sin root, las comprobaciones que lo necesitan quedan unknown)
+cybermirror system
+sudo .venv/bin/cybermirror system --profile deep --format md
+
+# Historial y comparación
 cybermirror history --target http://127.0.0.1:8000
 cybermirror diff inicial segunda
-cybermirror diff --format json
-cybermirror system --format jsonl --no-save
-cybermirror modules list
+cybermirror diff --format json --fail-on any
+
+# Revisar un informe guardado con --output
+cybermirror scan http://127.0.0.1:8000 --output informe.json --no-save
+cybermirror report informe.json --severity medium --format sarif
+
+# Supresiones de riesgo aceptado
+cybermirror suppress add --check-id sys.mount.tmp --subject /tmp --reason "Requerido por el escritorio" --expires 2027-06-01
+cybermirror suppress list
+
+# Configuración efectiva y catálogo de comprobaciones
+cybermirror config show
+cybermirror checks list --format md
 ```
 
-El primer ejemplo analiza únicamente el servidor local. Para un objetivo remoto autorizado, prepara primero un archivo de alcance como se explica a continuación. `system` analiza el equipo Linux local. `modules info NOMBRE` describe las comprobaciones incluidas.
+`modules list` y `modules info NOMBRE` describen los dos módulos incluidos (`web_inspector` y `system_inspector`).
 
-## Alcance autorizado
+## Perfiles
 
-El motor rechaza los objetivos remotos que no estén expresamente incluidos en un archivo de alcance. Por defecto usa `$XDG_CONFIG_HOME/cybermirror/scope.txt`, o `~/.config/cybermirror/scope.txt` si la variable no está definida. También puedes elegir un archivo con `--scope`:
+`--profile basic|standard|deep` (o `profile` en `config.toml`; por defecto `standard`).
 
-```text
-# Ejemplo: sustituye estos valores por activos autorizados
-servidor.example
-https://aplicacion.example:8443/app
-192.0.2.0/24
-```
+| Perfil | `system` | `scan` |
+| --- | --- | --- |
+| `basic` | SSH, cuentas, sudo, permisos de `/etc/passwd` y `/etc/shadow`, claves de host SSH, sysctl | Cabeceras, cookies, CORS, TLS |
+| `standard` | `basic` + escuchas, firewall, cron, montajes, MAC, auditd, actualizaciones automáticas, paquetes pendientes y recorrido de `/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/etc` | Igual que `basic` |
+| `deep` | `standard` + recorrido de `/home`, `/tmp` y `/var/tmp` | Añade la prueba de TLS 1.0/1.1 y permite `--crawl` |
 
-```bash
-cybermirror scan https://aplicacion.example:8443/app --scope ./scope.txt
-```
+En `scan`, `--follow-redirects` sigue hasta 5 redirecciones dentro del scope y evalúa las cabeceras y cookies sobre la respuesta final. Sin esa opción, una respuesta 3xx deja CSP, framing, Permissions-Policy y Cache-Control como `unknown` ("redirect response"). CSP, framing y Permissions-Policy solo se evalúan en respuestas HTML. La cadena de redirecciones, la URL final y el resumen del crawl aparecen como metadatos del informe, no como hallazgos.
 
-Cada línea admite un host exacto, una URL base o una red CIDR; `#` inicia un comentario. Un host autoriza ese nombre en cualquier puerto; una URL restringe esquema, puerto y ruta, incluyendo rutas hijas. Las redes CIDR solo coinciden con direcciones IP literales, no con nombres resueltos por DNS. El análisis de `localhost`, de las direcciones IPv4 `127.0.0.0/8` y de la dirección IPv6 `::1` está exento del archivo de alcance. Otras direcciones, como `192.0.2.1`, requieren autorización explícita. Para evitar rutas ambiguas se rechazan credenciales en URL, rutas con codificación porcentual y segmentos `.` o `..`. El alcance no demuestra que tengas autorización: debes obtenerla antes de analizar.
+## Catálogo de comprobaciones
 
-## Historial y comparación
-
-`scan` y `system` guardan sus ejecuciones automáticamente en `$XDG_DATA_HOME/cybermirror/cybermirror.db` o `~/.local/share/cybermirror/cybermirror.db`. Se crea el directorio de la aplicación con permisos 0700 y la base de datos con 0600. Usa `--db RUTA` o `CYBERMIRROR_DB` para cambiar la ubicación; la opción tiene prioridad. `--no-save` evita guardar y `--label TEXTO` añade una etiqueta no numérica. Una etiqueta solo puede usarse una vez por objetivo; si se repite entre objetivos, indica `--target` o utiliza los IDs al comparar.
-
-`system` identifica el equipo como `host:<hostname>`, usando el nombre local en minúsculas. Si el nombre cambia, las ejecuciones quedan bajo objetivos distintos. Las auditorías antiguas guardadas como `localhost` se conservan y no se atribuyen automáticamente a una máquina concreta.
-
-`history [--target OBJETIVO] [--limit N] [--db RUTA]` muestra primero las ejecuciones más recientes. `diff [A B] [--target OBJETIVO] [--format text|json] [--db RUTA]` compara dos IDs o etiquetas, con A anterior a B. Sin A y B, compara las dos últimas ejecuciones del objetivo indicado o del objetivo de la ejecución más reciente. Ambas deben corresponder al mismo objetivo normalizado.
-
-Cada comprobación registra `pass`, `fail` o `unknown`. Su huella combina módulo, identificador de comprobación, objetivo normalizado y elemento revisado. La comparación muestra **new** (nuevo), **regression** (`pass` → `fail`), **persistent** (persiste un fallo; se indica si cambió la severidad), **resolved** (`fail` → `pass`) o **unknown** (no se pudo verificar un fallo anterior). Una comprobación sin resultado en la segunda ejecución queda como desconocida, incluso si el módulo terminó correctamente. Los errores de módulo de la segunda ejecución aparecen en una sección independiente.
-
-Al abrir una base de datos anterior, CyberMirror la migra a la versión 4 y conserva sus hallazgos. Solo recupera estados respaldados por los datos existentes; no supone que una comprobación ausente haya pasado.
-
-La huella no demuestra que un problema se haya corregido: refleja únicamente las comprobaciones que se pudieron realizar en ambas ejecuciones.
-
-## Formatos y uso en scripts
-
-`scan`, `system` y `report` admiten `--format text|json|jsonl|md|sarif`. JSON contiene el informe completo y todos los estados; los demás formatos muestran únicamente las comprobaciones `fail` como hallazgos e indican los resultados `unknown` y su motivo por separado. JSONL añade registros de tipo `check_unknown`; SARIF los presenta como notificaciones. El texto es el formato por defecto. Los resultados van a stdout; los errores y mensajes de progreso van a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos. El texto solo usa color en una terminal y respeta `NO_COLOR`.
-
-```bash
-cybermirror scan http://127.0.0.1:8000 --format jsonl | jq .
-cybermirror scan http://127.0.0.1:8000 --output informe.json
-cybermirror report informe.json --severity medium --format md
-cybermirror diff --format json > cambios.json
-```
-
-`--output` guarda el informe completo en JSON con independencia del formato de stdout. Los informes de versiones anteriores que carecen de `check_id` o `subject` no son compatibles con el nuevo modelo; conserva una copia si necesitas consultarlos con una versión anterior.
-
-`--fail-on` en `scan`, `system` y `report` acepta una severidad: `informational`, `low`, `medium`, `high` o `critical`. En `report`, el umbral se aplica después de `--severity`. `diff` devuelve 1 si hay hallazgos nuevos o regresiones; con `--fail-on any`, también si hay persistentes. Los desconocidos no se consideran resueltos.
-
-| Código | Significado |
-| --- | --- |
-| 0 | Ejecución correcta; no se alcanzó el umbral solicitado. |
-| 1 | Se alcanzó el umbral de hallazgos o la condición de `diff`. |
-| 2 | Argumentos, selección de ejecuciones o comparación inválidos. |
-| 3 | Error de módulo, de conexión web, de archivo de informe o de almacenamiento. |
-| 4 | El motor rechazó el objetivo por alcance ausente, inválido o insuficiente. |
-
-Los errores de ejecución tienen prioridad sobre los umbrales. Un resultado `unknown` por sí solo no convierte el módulo Linux en error; una respuesta HTTP que no pueda obtenerse sí devuelve 3.
-
-## Qué comprueba y qué no
-
-- **Web:** realiza una petición GET sin seguir redirecciones; revisa HTTPS, el certificado TLS y la presencia de algunos encabezados. La presencia de un encabezado no demuestra que su configuración sea efectiva.
-- **Linux:** revisa configuración SSH, cuentas, permisos, parámetros sysctl y, según el perfil, red, firewall, montajes, servicios de seguridad y archivos. Los resultados incluyen severidad, confianza, evidencia, remediación, verificación y referencias.
-- No explora rutas, no ejecuta explotación automática, no identifica todas las vulnerabilidades y no sustituye la revisión humana. No hay importadores ni plugins externos implementados.
-- Los informes y la base de datos pueden revelar información sensible. Restringe su acceso y evita compartirlos sin autorización.
-
-### Catálogo de comprobaciones
-
-Generado con `cybermirror checks list --format md` mediante `python scripts/gen_checks_doc.py`; no lo edites a mano.
+Generado con `cybermirror checks list --format md` mediante `python scripts/gen_checks_doc.py`; no lo edites a mano. `<URL>`, `<HOST>` y `<PORT>` se sustituyen por el objetivo en cada resultado.
 
 <!-- checks:start -->
 | check_id | Module | Severity | Confidence | Root | Enabled by | Verify |
@@ -180,79 +145,187 @@ Generado con `cybermirror checks list --format md` mediante `python scripts/gen_
 
 ### Resultados por sujeto
 
-Las comprobaciones con varios elementos generan un resultado por elemento, con su propio `subject` y huella, para que `diff` detecte elementos nuevos y resueltos: escuchas expuestas (`tcp:<dirección>:<puerto>`), SUID/SGID y directorios escribibles por todos (ruta), shells de servicio (cuenta), y permisos de cron y de claves SSH (ruta). Solo los fallos se desglosan; sin fallos hay un único resultado `pass` de resumen. Cada comprobación genera como máximo 200 resultados; el resto se resume en un resultado con subject terminado en `:overflow`. Las supresiones y las listas permitidas coinciden con el `subject` mediante glob. En `diff`, un sujeto que desaparece cuenta como resuelto solo si la ejecución nueva evaluó la comprobación completa (sin `unknown` ni resumen `:overflow`). Los historiales anteriores se conservan sin reinterpretarse: al migrar, sus ejecuciones se marcan como agregadas y, al compararlas con una ejecución granular, los sujetos agregados antiguos y los nuevos sujetos de esa misma comprobación se muestran como `unknown`, no como resueltos ni nuevos. Un `pass` explícito con la misma identidad sigue contando como resuelto.
+Las comprobaciones con varios elementos generan un resultado por elemento, cada uno con su `subject` y su huella, para que `diff` detecte elementos nuevos y resueltos:
 
-### Perfiles Linux
+| Comprobación | Subject en `fail` |
+| --- | --- |
+| `sys.network.exposed_listeners` | `tcp:<dirección>:<puerto>` |
+| `sys.files.unexpected_suid_sgid`, `sys.files.world_writable_directories` | ruta |
+| `sys.accounts.service_shells` | cuenta |
+| `sys.files.cron_permissions`, `sys.ssh.host_key_permissions` | ruta |
 
-`cybermirror system --profile basic|standard|deep` selecciona el alcance. `basic` revisa SSH, cuentas, permisos básicos y sysctl; `standard` (predeterminado) añade red, firewall, cron, montajes, auditoría, control de acceso, actualizaciones y recorrido de rutas de sistema; `deep` amplía el recorrido a archivos de usuarios y temporales. Sin root, las comprobaciones que requieren privilegios son `unknown`. La lectura alternativa de SSH sin `sshd -T` tiene confianza media y no determina todas las condiciones `Match`. El estado del firewall no demuestra que todas sus reglas sean adecuadas; la clasificación de cuentas de servicio utiliza `UID_MIN` o 1000 por defecto.
+Solo se desglosan los fallos; sin fallos se emite un único `pass` de resumen. Cada comprobación genera como máximo 200 resultados y el resto se resume en uno con subject terminado en `:overflow`.
 
-Los valores sysctl se leen directamente de `/proc/sys`; los permisos de claves SSH, cron y `/etc/shadow` se consultan mediante metadatos. Estas comprobaciones no requieren root si las rutas son accesibles; leer las contraseñas de `/etc/shadow` sí requiere root. Los puertos se consultan con `ss -tln` sin privilegios y se intenta obtener el proceso con `ss -tlnp`; el nombre puede no estar disponible. Las escuchas generales son de severidad `low`; puertos o procesos conocidos de administración y bases de datos son `medium`. El recorrido de archivos también funciona sin root, pero puede quedar incompleto por permisos o límites: conserva los fallos encontrados y solo devuelve `pass` cuando termina.
+### Detalles relevantes
 
-Si UFW o iptables tienen una política entrante denegatoria verificable y no hay una regla de aceptación para un puerto, la escucha se informa con severidad `low` como bloqueada por defecto. En IPv6 solo se aplica esa reducción cuando UFW indica cobertura IPv6. Si las reglas no se pueden interpretar, se conserva la severidad y la evidencia explica la incertidumbre; esta evaluación no garantiza la inaccesibilidad desde todas las redes.
+- **Escuchas:** se leen con `ss -tln` sin privilegios y se intenta obtener el proceso con `ss -tlnp`. Las escuchas generales son `low`; puertos o procesos de administración y bases de datos, `medium`. Si UFW o iptables tienen una política entrante denegatoria verificable y no hay regla de aceptación, la escucha baja a `low`. En IPv6, eso solo ocurre si UFW indica cobertura IPv6.
+- **Listas permitidas:** `--listener-allowlist` admite `port:443`, `port:1714-1764`, `process:nginx` y `subject:tcp:127.0.0.1:*`. `--suid-allowlist` y `--service-account-allowlist` admiten rutas, nombres o globs. En `config.toml`, `allowed_listener_ports`, `allowed_listener_processes`, `suid_baseline` y `service_shell_exceptions` se suman a esas listas. Una lista ilegible o inválida produce `unknown`.
+- **SUID/SGID:** fuera de la línea base se consulta `/var/lib/dpkg/info/*.list`. Un archivo de un paquete es `low`, uno sin propietario es `high` y uno de procedencia desconocida es `medium` con confianza baja.
+- **Recorrido de archivos:** no sigue enlaces simbólicos, no cruza sistemas de archivos y excluye montajes de red y nombres como `.git`, `node_modules` o `.venv` (ampliables con `walk_pruned_names`). `--exclude-path` añade rutas absolutas. Los límites son `--walk-max-entries` (2 000 000 por raíz) y `--walk-timeout` (120 s). Un recorrido incompleto conserva los fallos encontrados y, si no hay ninguno, da `unknown`.
+- **HSTS:** falla si falta la cabecera o si `max-age` es menor que 31536000 (configurable con `hsts_min_max_age`, nunca por debajo de 15552000). La ausencia de `includeSubDomains` se indica como nota, porque solo debe añadirse si todos los subdominios usan HTTPS.
+- **Certificados:** `web.tls_expiring` es `low` por debajo de `cert_warn_days` (14) y `high` por debajo de `cert_critical_days` (7). La evidencia incluye el emisor.
+- **HTTP sin cifrar:** es `medium`. Baja a `low` con la evidencia "redirects to HTTPS" solo si se confirma con `--follow-redirects` una cadena de 301/308 hasta HTTPS dentro del scope.
 
-Para exceptuar escuchas autorizadas usa `--listener-allowlist ARCHIVO`, con entradas como `port:443`, `port:1714-1764`, `process:nginx` o `subject:tcp:127.0.0.1:*` (glob sobre el subject), una por línea; se admiten comentarios con `#`. `allowed_listener_ports` (puertos o rangos como `"1714-1764"`) y `allowed_listener_processes` en `config.toml` se suman a esas excepciones. Una excepción de proceso solo se aplica cuando se pueden identificar todos los procesos asociados. Una lista ilegible o inválida produce `unknown`.
+## Formatos
 
-La comprobación de shells de servicio excluye por defecto las cuentas `postgres`, `sync`, `shutdown` y `halt`. `--service-account-allowlist ARCHIVO` sustituye esa lista con un nombre o glob por línea (por ejemplo `svc-*`); admite comentarios con `#`. `service_shell_exceptions` en `config.toml` añade excepciones. Una lista vacía elimina todas las excepciones y una lista ilegible produce `unknown`.
+`scan`, `system` y `report` aceptan `--format text|json|jsonl|md|sarif`.
 
-Para SSH, `PermitRootLogin` admite como estados seguros `no`, `without-password`, `prohibit-password` y `forced-commands-only`. Los algoritmos débiles predeterminados se notifican con severidad baja cuando se puede establecer su procedencia; los configurados explícitamente y los claramente rotos se notifican con severidad alta. Si no puede determinarse la procedencia de un algoritmo cuyo riesgo depende de ella, la comprobación queda como `unknown`.
+- `text` (por defecto): hallazgos agrupados por severidad, comprobaciones `unknown` con su motivo y metadatos del informe. Solo usa color en una terminal y respeta `NO_COLOR`.
+- `json`: el informe completo, con todos los estados y los metadatos. `--output ARCHIVO` guarda siempre este JSON, sea cual sea el formato de stdout.
+- `jsonl`: una línea por hallazgo (`"type": "finding"`), más `report_metadata` y, con `--include-results`, registros `check_result` de `pass` y `unknown`.
+- `md`: Markdown escapado, apto para issues o wikis.
+- `sarif`: SARIF 2.1.0 con huellas estables, supresiones como `accepted` y los `unknown` como notificaciones.
 
-AppArmor se considera activo cuando tiene al menos un perfil en `enforce` o `kill`; la evidencia también cuenta los perfiles en `complain` y `unconfined`. Si AppArmor está habilitado pero la auditoría no tiene root, se informa `unknown` porque no se pueden comprobar los modos de sus perfiles. SELinux en `enforcing` también satisface la comprobación. Las recomendaciones de sysctl explican posibles efectos sobre depuradores, rutas asimétricas, diagnóstico o `systemd-coredump`.
+Los resultados van a stdout y los errores y el progreso, a stderr. `--quiet` silencia el progreso y `--verbose` muestra el estado de los módulos.
 
-La ausencia de `auditd`, `auditctl` o `unattended-upgrade`, así como la falta de ajustes APT de actualización automática, se informa como `fail`. Los errores de permisos o de ejecución que impiden verificar su estado se informan como `unknown`.
+## Códigos de salida
 
-El recorrido `standard` inspecciona `/usr`, `/bin`, `/sbin`, `/lib*`, `/opt` y `/etc`; `deep` añade `/home`, `/tmp` y `/var/tmp`. Resuelve y deduplica las raíces, pero no sigue enlaces simbólicos dentro del recorrido, no cruza sistemas de archivos y excluye montajes de red. Omite siempre `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.cache`, `.cargo` y `target`; `--exclude-path RUTA` añade exclusiones absolutas y puede repetirse. `--walk-max-entries` limita cada raíz a 2 000 000 de entradas por defecto; `--walk-timeout` limita el recorrido completo a 120 segundos. Una raíz que agota su presupuesto de entradas no interrumpe a las demás. Un recorrido incompleto conserva los fallos encontrados; sin infracciones devuelve `unknown` e indica las raíces afectadas.
+| Código | Significado |
+| --- | --- |
+| 0 | Ejecución correcta; no se alcanzó el umbral. |
+| 1 | Se alcanzó `--fail-on` (`informational` … `critical`) o, en `diff`, hay hallazgos nuevos o regresiones (con `--fail-on any`, también persistentes). |
+| 2 | Argumentos, configuración, scope con sintaxis inválida o selección de ejecuciones inválidos. |
+| 3 | Error de módulo, de conexión web, de archivo de informe o de almacenamiento. |
+| 4 | El objetivo está fuera del scope o el scope no se puede leer. |
 
-La lista base predeterminada de SUID/SGID para Debian 13 incluye `/usr/bin/passwd`, `/usr/bin/su`, `/usr/bin/sudo`, `/usr/bin/mount`, `/usr/bin/umount`, `/usr/bin/chsh`, `/usr/bin/chfn`, `/usr/bin/gpasswd`, `/usr/bin/newgrp`, `/usr/bin/pkexec`, `/usr/sbin/unix_chkpwd`, `/usr/bin/crontab`, `/usr/bin/chage`, `/usr/bin/expiry`, `/usr/bin/ssh-agent`, `/usr/bin/dotlockfile`, `/usr/bin/fusermount3`, `/usr/lib/polkit-1/polkit-agent-helper-1`, `/usr/lib/xorg/Xorg.wrap`, `/usr/lib/openssh/ssh-keysign` y `/usr/lib/dbus-1.0/dbus-daemon-launch-helper`. Para reemplazarla, pasa `--suid-allowlist ARCHIVO` con una ruta absoluta o glob por línea (por ejemplo `/opt/vendor/bin/*`) y comentarios opcionales con `#`; `suid_baseline` en `config.toml` añade rutas o globs. Una lista ausente o inválida produce `unknown`; adapta la base a tu distribución.
+Los errores de ejecución tienen prioridad sobre los umbrales. Un `unknown` por sí solo no es un error; una respuesta HTTP que no se pudo obtener sí devuelve 3. Los hallazgos suprimidos no cuentan para `--fail-on`.
 
-Para archivos fuera de la lista, CyberMirror consulta en modo de lectura `/var/lib/dpkg/info/*.list` y guarda los resultados en memoria durante la auditoría. Un archivo propiedad de un paquete se informa con severidad `low`; uno sin propietario, con `high`. Si no es posible comprobar la procedencia, se usa `medium` y confianza `low`. Los metadatos de paquetes no prueban que un archivo sea seguro.
+## Scope
 
-## Formatos de scope
+El motor rechaza cualquier objetivo remoto que no esté en el archivo de scope: `--scope ARCHIVO`, `scope` en `config.toml`, `CYBERMIRROR_SCOPE` o `~/.config/cybermirror/scope.txt` (respeta `XDG_CONFIG_HOME`). Una entrada por línea; `#` inicia un comentario:
 
-El archivo de alcance (`--scope` o `~/.config/cybermirror/scope.txt`, respetando `XDG_CONFIG_HOME`) admite una entrada por línea y comentarios con `#`:
-
-- URL base: `http://host:port/path` o `https://example.test/app`
-- `host:puerto`: `api.example.test:8443` o `[::1]:8443`
-- Nombre de host: `example.test`
-- Dirección IP: `192.0.2.10`
-- Subred CIDR: `198.51.100.0/24`
-
-Las direcciones de loopback (`localhost`, `127.0.0.0/8`, `::1`) están exentas. Una entrada con sintaxis inválida devuelve un error propio con el número de línea (`invalid scope entry on line N: ...`) y nunca se informa como fuera de alcance.
-
-## Configuración y supresiones
-
-La configuración de usuario vive en `~/.config/cybermirror/config.toml` (respeta `XDG_CONFIG_HOME` y `CYBERMIRROR_CONFIG`). Precedencia: **CLI > variables de entorno > `config.toml` > valores por defecto**. Consulta la configuración efectiva con `cybermirror config show`.
-
-```toml
-profile = "standard"
-fail_on = "medium"
-walk_max_entries = 1000000
-walk_max_seconds = 90.0
+```text
+https://app.example:8443/app   # URL base: esquema, host, puerto y ruta (y sus rutas hijas)
+api.example:8443               # host:puerto
+servidor.example               # host en cualquier puerto
+192.0.2.10                     # IP literal
+198.51.100.0/24                # CIDR (solo IP literales, no nombres resueltos por DNS)
 ```
 
-Las supresiones de riesgo aceptado viven en `~/.config/cybermirror/suppressions.toml` y se gestionan con `cybermirror suppress add|list|remove|prune`. Se aplican al presentar resultados, en `--fail-on` y en `diff` (`SUPPRESSED`), pero **nunca** modifican lo que se guarda en SQLite ni ocultan errores de módulo o resultados `unknown`:
+`localhost`, `127.0.0.0/8` y `::1` están exentos. Una entrada inválida da un error con su número de línea (código 2), nunca "fuera de scope". Las redirecciones y el crawl también respetan el scope. El scope no demuestra que tengas autorización: debes obtenerla antes de analizar.
+
+## Historial y comparación
+
+`scan` y `system` guardan cada ejecución en `~/.local/share/cybermirror/cybermirror.db` (respeta `XDG_DATA_HOME`). La ubicación se cambia con `--db`, `db` en `config.toml` o `CYBERMIRROR_DB`. `--no-save` evita guardar y `--label` asigna una etiqueta única por objetivo. `system` identifica el equipo como `host:<hostname>`.
+
+La huella de cada resultado combina módulo, `check_id`, objetivo normalizado y `subject`. `diff [A B]` compara dos IDs o etiquetas del mismo objetivo (por defecto, las dos últimas ejecuciones) y clasifica cada hallazgo:
+
+- **new**: nuevo.
+- **regression**: pasa de `pass` a `fail`.
+- **persistent**: sigue fallando; se indica si cambió la severidad.
+- **resolved**: pasa de `fail` a `pass`, o desaparece un sujeto de una comprobación que se evaluó por completo.
+- **unknown**: no se pudo verificar.
+- **suppressed**: coincide con una supresión.
+
+Un fallo nunca se da por resuelto sin una evaluación posterior completa.
+
+Al abrir una base de datos antigua, CyberMirror la migra (versión actual: 5) sin reescribir ni reinterpretar sus filas. Las ejecuciones anteriores a los resultados por sujeto quedan marcadas como agregadas. Al compararlas con una ejecución nueva, sus sujetos agregados y los nuevos sujetos de esa comprobación aparecen como `unknown`, no como resueltos ni nuevos.
+
+## Configuración
+
+`~/.config/cybermirror/config.toml` (respeta `XDG_CONFIG_HOME` y `CYBERMIRROR_CONFIG`; `--config` elige otro archivo). La precedencia es **CLI > entorno > `config.toml` > valores por defecto**. Las claves desconocidas o los valores inválidos son un error que indica la línea. `cybermirror config show` muestra cada valor y su origen.
+
+```toml
+profile = "standard"                 # basic | standard | deep
+fail_on = "medium"                   # informational | low | medium | high | critical
+db = "/home/yo/.local/share/cybermirror/cybermirror.db"
+scope = "/home/yo/.config/cybermirror/scope.txt"
+allowed_listener_ports = [22, "1714-1764"]
+allowed_listener_processes = ["nginx"]
+suid_baseline = ["/opt/vendor/bin/*"]
+service_shell_exceptions = ["svc-*"]
+walk_pruned_names = ["build"]
+walk_max_entries = 1000000
+walk_max_seconds = 90.0
+cert_warn_days = 14
+cert_critical_days = 7
+hsts_min_max_age = 31536000          # mínimo aceptado: 15552000
+```
+
+Si el archivo es escribible por el grupo o por otros, se muestra un aviso y se sugiere `chmod go-w`.
+
+## Supresiones
+
+Las supresiones de riesgo aceptado viven en `~/.config/cybermirror/suppressions.toml` (o `--suppressions`, `CYBERMIRROR_SUPPRESSIONS`) y se gestionan con `cybermirror suppress add|list|remove|prune`. Cada entrada exige un `check_id` exacto, un motivo y una caducidad de 365 días como máximo. `subject` admite globs y `target` limita la supresión a un objetivo.
 
 ```toml
 [[suppressions]]
-check_id = "sys.mount.tmp"
-subject = "/tmp"
-reason = "Desktop environment requires executing helpers from /tmp"
+check_id = "sys.network.exposed_listeners"
+subject = "tcp:0.0.0.0:80*"
+reason = "Servidor de desarrollo aceptado hasta la migración"
 expires = "2027-06-01"
 created = "2026-12-12"
 ```
 
-Ejemplo de ejecución en cron con `--fail-on medium` y supresiones:
+Las supresiones se aplican al presentar resultados, en `--fail-on` y en `diff` (`SUPPRESSED`). **Nunca** modifican lo que se guarda en SQLite ni ocultan errores de módulo o resultados `unknown`. Las caducadas se avisan y se ignoran. Un archivo escribible por el grupo o por otros **no se aplica**, porque otro usuario podría ocultar hallazgos con él. `suppress add` crea el archivo con permisos 0600.
+
+## Ejecución periódica
+
+Con cron (cada lunes a las 03:00):
 
 ```cron
-0 3 * * 1 /path/to/.venv/bin/cybermirror system --quiet --fail-on medium --suppressions ~/.config/cybermirror/suppressions.toml
+0 3 * * 1 /ruta/a/.venv/bin/cybermirror system --quiet --fail-on medium --suppressions ~/.config/cybermirror/suppressions.toml
 ```
+
+Con un timer de systemd del usuario (`~/.config/systemd/user/`):
+
+```ini
+# cybermirror.service
+[Unit]
+Description=CyberMirror local audit
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/venvs/cybermirror/bin/cybermirror system --quiet --fail-on high
+```
+
+```ini
+# cybermirror.timer
+[Unit]
+Description=Weekly CyberMirror audit
+
+[Timer]
+OnCalendar=Mon 03:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now cybermirror.timer
+journalctl --user -u cybermirror.service
+```
+
+Un código de salida 1 marca el servicio como fallido, lo que sirve como alerta. Para las comprobaciones que requieren root, usa un servicio del sistema en lugar del de usuario.
+
+## Limitaciones
+
+- **Probado en Debian y Ubuntu.** Las rutas, la línea base SUID, la procedencia de paquetes (dpkg) y las actualizaciones (APT) asumen esas distribuciones. En Fedora, Arch, Alpine u otras, varias comprobaciones darán `unknown` o necesitarán ajustar las listas permitidas.
+- Sin root, las comprobaciones marcadas con "Root: yes" quedan `unknown`. Sin `sshd -T`, la lectura de SSH tiene confianza media y no evalúa todos los bloques `Match`.
+- El análisis del firewall interpreta UFW, nftables e iptables de forma conservadora y no garantiza que un puerto sea inaccesible desde todas las redes.
+- El inspector web hace peticiones pasivas: la presencia de una cabecera no demuestra que su política sea efectiva, y una sola URL no representa toda la aplicación.
+- Los resultados dependen del estado en el momento de la ejecución; un `pass` no garantiza la ausencia de vulnerabilidades.
+
+## Privacidad de la base de datos
+
+La base de datos y los informes contienen información sensible: nombres de host, puertos, cuentas, rutas y configuración. CyberMirror:
+
+- Crea el directorio de datos con permisos 0700 y la base de datos con 0600.
+- Se niega a usar una base de datos que sea un enlace simbólico.
+- No guarda valores de cookies, cabeceras de autorización ni cuerpos de respuesta: solo nombres de cookie y atributos ausentes.
+- No envía nada fuera del equipo.
+
+Aun así, no compartas la base de datos ni los informes sin revisarlos y guárdalos fuera de repositorios públicos.
 
 ## Desarrollo
 
-Para probar las comprobaciones Linux con archivos de prueba, usa `cybermirror system --root RUTA`. La ruta debe ser un directorio existente distinto de `/`; los enlaces simbólicos de las raíces del recorrido se resuelven dentro del fixture y no se siguen enlaces en sus contenidos. El informe identifica la raíz con `test_root` y un objetivo `test-root:`, y señala que no corresponde al sistema real. En JSONL se antepone una línea de metadatos. En este modo no se ejecutan comandos del anfitrión ni se guarda la auditoría en el historial desde la CLI; las comprobaciones que necesitan comandos quedan como `unknown`. Desde Python, `SystemSecurityInspector(root=..., runner=...)` permite inyectar un ejecutor de pruebas con métodos `which` y `run`.
-
 ```bash
+python -m pip install -e '.[dev]'
 pytest -q
-ruff check cybermirror tests
+ruff check .
+python scripts/gen_checks_doc.py   # regenera la tabla de comprobaciones de los README
 ```
 
-Algunas pruebas crean servidores en loopback y requieren permiso para abrir sockets locales. Consulta [arquitectura](docs/architecture.md), [contexto](docs/contexto-proyecto.md), [roadmap](ROADMAP.md), [contribución](CONTRIBUTING.md) y [seguridad](SECURITY.md). Licencia [MIT](LICENSE).
+`cybermirror system --root RUTA` audita un árbol de archivos de prueba sin ejecutar comandos del equipo ni guardar historial; el informe lo marca como `test-root:`. Consulta la [arquitectura](docs/architecture.md), el [roadmap](ROADMAP.md), la [guía de contribución](CONTRIBUTING.md) (incluye cómo añadir una comprobación), la [política de seguridad](SECURITY.md) y el [CHANGELOG](CHANGELOG.md). Licencia [MIT](LICENSE).

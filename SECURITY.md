@@ -4,4 +4,4 @@ CyberMirror está destinado a sistemas propios o evaluaciones autorizadas. Los i
 
 Para informar de una vulnerabilidad, utiliza el mecanismo de divulgación privada de seguridad del repositorio cuando esté disponible; no publiques detalles explotables en un issue público. Describe el problema, versiones afectadas y pasos reproducibles sobre un laboratorio controlado. No incluyas credenciales ni datos reales.
 
-La versión actual es un MVP y no sustituye una auditoría profesional. Protege los informes locales antes de usar datos sensibles.
+CyberMirror no sustituye una auditoría profesional. La base de datos y los informes contienen información sensible: la herramienta crea la base de datos con permisos 0600 en un directorio 0700, pero debes proteger también los informes que exportes.

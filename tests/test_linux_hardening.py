@@ -1510,3 +1510,15 @@ def test_listener_port_ranges_from_config_and_allowlist_file(lab, tmp_path, monk
     assert result.exit_code == 0, result.output
     assert captured["listener_ports"] == (22, 1714, 1715, 1716)
     assert captured["listener_processes"] == ("nginx",)
+
+
+def test_walk_pruned_names_from_config_skip_directories(lab):
+    root, runner = lab
+    put(root, "/opt/app/vendor-cache/tool", "fixture", 0o4755)
+    flagged = _by_subject(_audit(root, runner).check_results, "sys.files.unexpected_suid_sgid")
+    assert "/opt/app/vendor-cache/tool" in flagged
+    pruned = _by_subject(_audit(root, runner, pruned_names=("vendor-cache",)).check_results,
+                         "sys.files.unexpected_suid_sgid")
+    assert [item.status for item in pruned.values()] == ["pass"]
+    with pytest.raises(ValueError, match="single path components"):
+        SystemSecurityInspector(root=root, runner=runner, pruned_names=("a/b",))

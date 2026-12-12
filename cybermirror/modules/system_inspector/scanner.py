@@ -58,7 +58,7 @@ class SystemSecurityInspector:
                  service_allowlist: Path | None = None, exclude_paths: tuple[Path, ...] = (),
                  listener_allowlist: Path | None = None, suid_baseline: tuple[str, ...] = (),
                  service_exceptions: tuple[str, ...] = (), listener_ports: tuple[int, ...] = (),
-                 listener_processes: tuple[str, ...] = ()) -> None:
+                 listener_processes: tuple[str, ...] = (), pruned_names: tuple[str, ...] = ()) -> None:
         from cybermirror.core.config import SystemSettings
         self.timeout = SystemSettings(timeout_seconds=timeout).timeout_seconds
         self.root = None
@@ -82,6 +82,9 @@ class SystemSecurityInspector:
         self.service_exceptions = tuple(service_exceptions)
         self.listener_ports = tuple(listener_ports)
         self.listener_processes = tuple(listener_processes)
+        if any(not name or "/" in name or name in (".", "..") for name in pruned_names):
+            raise ValueError("Pruned names must be single path components")
+        self.pruned_names = tuple(pruned_names)
         if max_entries < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:
             raise ValueError("Traversal limits must be positive and finite")
         self.max_entries = max_entries
