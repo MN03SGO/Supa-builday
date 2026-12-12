@@ -743,3 +743,25 @@ def test_certificate_expiry_uses_custom_thresholds_and_reports_issuer(monkeypatc
     assert "issuer: CN=Example Issuing CA" in item.evidence
     if severity:
         assert item.finding.severity.value == severity
+
+
+def test_safe_remediation_guidance_for_hsts_csp_and_cache_control():
+    missing = _by_id(inspect_headers("https://127.0.0.1/", httpx.Headers([
+        ("Content-Type", "text/html"), ("Set-Cookie", "sid=1; Secure; HttpOnly; SameSite=Lax"),
+    ])))
+    hsts = missing["web.strict_transport_security_missing"].finding.remediation
+    assert "max-age=300" in hsts and "increase gradually" in hsts
+    assert "includeSubDomains only after confirming every subdomain supports HTTPS" in hsts
+    assert "Content-Security-Policy-Report-Only" in missing["web.content_security_policy_missing"].finding.remediation
+    cache = missing["web.cookies_cache_control"].finding
+    assert cache.severity.value == "low"
+    assert cache.remediation.startswith("Prefer not issuing cookies on public pages")
+    assert "no-store only on authenticated/session responses" in cache.remediation
+
+    weak = _by_id(inspect_headers("https://127.0.0.1/", httpx.Headers([
+        ("Content-Type", "text/html"),
+        ("Strict-Transport-Security", "max-age=60"),
+        ("Content-Security-Policy", "default-src *"),
+    ])))
+    assert "max-age=300" in weak["web.strict_transport_security_missing"].finding.remediation
+    assert "Report-Only" in weak["web.content_security_policy_missing"].finding.remediation
