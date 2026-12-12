@@ -56,6 +56,7 @@ sudo .venv/bin/cybermirror system --profile deep --format md
 # History and comparison
 cybermirror history --target http://127.0.0.1:8000
 cybermirror diff first second
+cybermirror diff first second --all
 cybermirror diff --format json --fail-on any
 
 # Review a report saved with --output
@@ -218,6 +219,8 @@ Each result's fingerprint combines module, `check_id`, normalized target and `su
 - **suppressed**: matches a suppression.
 
 A failure is never treated as resolved without a later complete evaluation.
+
+In text format, `diff` shows only what changed by default: **new**, **regression**, **resolved**, **suppressed**, **unknown**, and **persistent** findings whose severity changed. Unchanged persistent findings are summarized in a final line, `N persistent (use --all to list)`; `--all` lists them. `--format json` always includes every change, and `--fail-on` does not depend on what is displayed.
 
 When an older database is opened, CyberMirror migrates it (current version: 5) without rewriting or reinterpreting its rows. Runs from before per-subject results are marked as aggregated. When they are compared with a new run, their aggregated subjects, and the new subjects of the same check, are reported as `unknown`, not as resolved or new.
 

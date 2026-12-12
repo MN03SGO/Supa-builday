@@ -56,6 +56,7 @@ sudo .venv/bin/cybermirror system --profile deep --format md
 # Historial y comparación
 cybermirror history --target http://127.0.0.1:8000
 cybermirror diff inicial segunda
+cybermirror diff inicial segunda --all
 cybermirror diff --format json --fail-on any
 
 # Revisar un informe guardado con --output
@@ -218,6 +219,8 @@ La huella de cada resultado combina módulo, `check_id`, objetivo normalizado y 
 - **suppressed**: coincide con una supresión.
 
 Un fallo nunca se da por resuelto sin una evaluación posterior completa.
+
+En texto, `diff` muestra por defecto solo lo que cambió: **new**, **regression**, **resolved**, **suppressed**, **unknown** y los **persistent** cuya severidad cambió. Los persistentes sin cambios se resumen en una línea final, `N persistent (use --all to list)`; `--all` los lista todos. `--format json` siempre incluye todos los cambios, y `--fail-on` no depende de lo que se muestre.
 
 Al abrir una base de datos antigua, CyberMirror la migra (versión actual: 5) sin reescribir ni reinterpretar sus filas. Las ejecuciones anteriores a los resultados por sujeto quedan marcadas como agregadas. Al compararlas con una ejecución nueva, sus sujetos agregados y los nuevos sujetos de esa comprobación aparecen como `unknown`, no como resueltos ni nuevos.
 

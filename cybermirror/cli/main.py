@@ -538,6 +538,7 @@ def diff(a: Optional[str] = typer.Argument(None), b: Optional[str] = typer.Argum
          suppressions: Optional[Path] = typer.Option(None, "--suppressions", help="Path to suppressions.toml."),
          output_format: DiffFormat = typer.Option(DiffFormat.TEXT, "--format"),
          fail_on: DiffFailOn = typer.Option(DiffFailOn.NEW, "--fail-on"),
+         show_all: bool = typer.Option(False, "--all", help="Also list persistent findings whose severity did not change."),
          db: Optional[Path] = typer.Option(None, "--db")) -> None:
     """Compare two runs of the same target by stable identity."""
     active_suppressions = _load_active_suppressions(suppressions)
@@ -553,12 +554,19 @@ def diff(a: Optional[str] = typer.Argument(None), b: Optional[str] = typer.Argum
         typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         typer.echo(f"Target: {result['target']} | Runs: {result['older']['id']} -> {result['newer']['id']}")
+        hidden = 0
         for change in result["changes"]:
+            # Unchanged persistent findings are noise by default; every other status is always shown.
+            if change["status"] == "persistent" and not change["severity_changed"] and not show_all:
+                hidden += 1
+                continue
             item = change["after"] or change["before"]
             ref = change["after_check"] or change["before_check"]
             suffix = " (severity changed)" if change["severity_changed"] else ""
             subject = sanitize_text(ref["subject"]).replace("\n", " ")
             typer.echo(f"{change['status'].upper()}: {item['title']} [{subject}]{suffix}")
+        if hidden:
+            typer.echo(f"{hidden} persistent (use --all to list)")
         if result["module_errors"]:
             typer.echo("\nModules with errors:")
             for module in result["module_errors"]:
