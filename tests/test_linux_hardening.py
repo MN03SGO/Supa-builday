@@ -367,7 +367,7 @@ def test_scan_metadata_is_persisted(lab, tmp_path):
     db = connect(dbpath)
     try:
         import json
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         row = db.execute("SELECT metadata FROM check_results WHERE run_id=? AND check_id=?", (run_id, "sys.ssh.permit_root_login")).fetchone()
         metadata = json.loads(row[0])
         assert metadata["severity"] == "high" and metadata["confidence"] == "high"

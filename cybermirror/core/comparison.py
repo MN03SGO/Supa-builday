@@ -81,8 +81,16 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
         for item in second_checks.values():
             newer_by_check.setdefault((item["module"], item["check_id"]), []).append(item)
 
+        # Runs saved before per-subject results aggregated several items under one subject; across
+        # formats a missing or extra subject says nothing about whether an item was fixed or is new.
+        mixed_formats = a["result_format"] != b["result_format"]
+        older_failed_checks = {(item["module"], item["check_id"]) for item in first_checks.values()
+                               if item["status"] == "fail"}
+
         def fully_covered(check):
             """The newer run evaluated every subject of this check, so a missing subject is resolved."""
+            if mixed_formats:
+                return False
             rows = newer_by_check.get((check["module"], check["check_id"]), [])
             return bool(rows) and all(row["status"] != "unknown" and not row["subject"].endswith(OVERFLOW_SUFFIX)
                                       for row in rows)
@@ -105,6 +113,9 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
                 status = "unknown"
             elif old_status == "pass" and new_status == "fail":
                 status = "regression"
+            elif (old_status is None and mixed_formats
+                  and (after_check["module"], after_check["check_id"]) in older_failed_checks):
+                status = "unknown"
             else:
                 status = "new"
             # Legacy informational findings may share the identity of a passing check.

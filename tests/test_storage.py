@@ -24,7 +24,7 @@ def test_storage_saves_private_versioned_transaction(tmp_path):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     db = connect(path)
     try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert tuple(db.execute("SELECT target, label FROM runs WHERE id = ?", (run_id,)).fetchone()) == ("https://example.test", "baseline")
         assert db.execute("SELECT count(*) FROM findings").fetchone()[0] == 1
@@ -141,8 +141,105 @@ def test_migration_from_v3_keeps_check_results(tmp_path):
     db.close()
     migrated = connect(path)
     try:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 5
         assert migrated.execute("SELECT test_root FROM runs").fetchone()[0] == "/fixture"
         assert migrated.execute("SELECT status, metadata FROM check_results").fetchone()[:] == ("pass", "{}")
     finally:
         migrated.close()
+
+
+def _legacy_v4_database(path):
+    """A database written before per-subject results, with one aggregated listener result."""
+    from cybermirror.core.models import check_fingerprint
+    from cybermirror.core.storage import CHECK_SCHEMA, SCHEMA
+
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA + CHECK_SCHEMA + "ALTER TABLE runs ADD COLUMN test_root TEXT;"
+                     "ALTER TABLE check_results ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}';"
+                     "PRAGMA user_version = 4;")
+    db.execute("INSERT INTO runs(id, started_at, finished_at, target, tool_ver, label) "
+               "VALUES (1, '2026-11-01T00:00:00+00:00', '2026-11-01T00:00:01+00:00', 'localhost', '0.9', 'old')")
+    rows = [("sys.network.exposed_listeners", "ss -tlnp", "fail", "Exposed listeners:\n0.0.0.0:22 sshd\n0.0.0.0:8080 app"),
+            ("sys.files.world_writable_directories", "world-writable", "fail", "/srv/shared"),
+            ("sys.kernel.auditd", "auditd", "fail", "auditd is not installed")]
+    for check_id, subject, status, detail in rows:
+        fp = check_fingerprint("system_inspector", check_id, "localhost", subject)
+        db.execute("INSERT INTO check_results(run_id, fingerprint, module, check_id, subject, status, detail) "
+                   "VALUES (1, ?, 'system_inspector', ?, ?, ?, ?)", (fp, check_id, subject, status, detail))
+        db.execute("INSERT INTO findings(run_id, fingerprint, module, check_id, subject, severity, title, data) "
+                   "VALUES (1, ?, 'system_inspector', ?, ?, 'medium', ?, '{}')", (fp, check_id, subject, check_id))
+    db.commit()
+    db.close()
+
+
+def _snapshot(path):
+    db = sqlite3.connect(path)
+    try:
+        return (db.execute("SELECT * FROM check_results WHERE run_id = 1 ORDER BY fingerprint").fetchall(),
+                db.execute("SELECT * FROM findings WHERE run_id = 1 ORDER BY fingerprint").fetchall())
+    finally:
+        db.close()
+
+
+def test_migration_to_v5_preserves_aggregated_history_and_diff_marks_old_subjects_unknown(tmp_path):
+    from cybermirror.core.checks import check
+    from cybermirror.core.comparison import compare
+
+    path = tmp_path / "legacy.db"
+    _legacy_v4_database(path)
+    before = _snapshot(path)
+
+    def fail(check_id, subject):
+        return check("system_inspector", "localhost", check_id, subject, "fail", title=check_id,
+                     description="d", severity="medium")
+
+    new_checks = [fail("sys.network.exposed_listeners", "tcp:0.0.0.0:22"),
+                  fail("sys.network.exposed_listeners", "tcp:0.0.0.0:8080"),
+                  check("system_inspector", "localhost", "sys.files.world_writable_directories", "world-writable",
+                        "pass", detail="Inspected 10 entries; no unsafe world-writable directories found"),
+                  fail("sys.kernel.auditd", "auditd")]
+    save_run(AuditResult(target="localhost", check_results=new_checks,
+                         findings=[c.finding for c in new_checks if c.finding]), path, label="new")
+
+    db = connect(path)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        formats = dict(db.execute("SELECT label, result_format FROM runs").fetchall())
+    finally:
+        db.close()
+    assert formats == {"old": 1, "new": 2}
+    assert _snapshot(path) == (before[0], before[1])  # old rows are neither rewritten nor reinterpreted
+
+    changes = {(c["before_check"] or c["after_check"])["subject"]: c["status"]
+               for c in compare(path, "old", "new")["changes"]}
+    assert changes == {
+        "ss -tlnp": "unknown",            # aggregated subject is not reported as resolved
+        "tcp:0.0.0.0:22": "unknown",      # nor are its granular successors reported as new
+        "tcp:0.0.0.0:8080": "unknown",
+        "world-writable": "resolved",     # an explicit pass of the same identity is still a resolution
+        "auditd": "persistent",
+    }
+    result = CliRunner().invoke(app, ["diff", "old", "new", "--db", str(path)])
+    assert result.exit_code == 0
+    assert "UNKNOWN: sys.network.exposed_listeners [ss -tlnp]" in result.stdout
+    assert "UNKNOWN: sys.network.exposed_listeners [tcp:0.0.0.0:22]" in result.stdout
+    assert "RESOLVED: sys.network.exposed_listeners" not in result.stdout
+
+
+def test_granular_runs_compare_normally_after_migration(tmp_path):
+    from cybermirror.core.checks import check
+    from cybermirror.core.comparison import compare
+
+    path = tmp_path / "legacy.db"
+    _legacy_v4_database(path)
+
+    def run(subjects):
+        checks = [check("system_inspector", "localhost", "sys.network.exposed_listeners", subject, "fail",
+                        title="t", description="d", severity="low") for subject in subjects]
+        return AuditResult(target="localhost", check_results=checks, findings=[c.finding for c in checks])
+
+    save_run(run(["tcp:0.0.0.0:22", "tcp:0.0.0.0:8080"]), path, label="g1")
+    save_run(run(["tcp:0.0.0.0:22", "tcp:0.0.0.0:9000"]), path, label="g2")
+    changes = {(c["before_check"] or c["after_check"])["subject"]: c["status"]
+               for c in compare(path, "g1", "g2")["changes"]}
+    assert changes == {"tcp:0.0.0.0:22": "persistent", "tcp:0.0.0.0:8080": "resolved", "tcp:0.0.0.0:9000": "new"}
