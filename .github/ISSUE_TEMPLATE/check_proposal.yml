@@ -1,0 +1,36 @@
+name: Propuesta de comprobación
+description: Proponer una comprobación nueva o un cambio en una existente.
+labels: ["check"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CyberMirror solo añade comprobaciones pasivas o de solo lectura, sin explotación y con resultados verificables. Revisa "Cómo añadir una comprobación" en CONTRIBUTING.md.
+  - type: input
+    id: check_id
+    attributes:
+      label: check_id propuesto
+      placeholder: sys.ssh.login_grace_time
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Riesgo que detecta
+      description: Qué condición falla, por qué importa y la severidad y confianza propuestas.
+    validations:
+      required: true
+  - type: textarea
+    id: evaluation
+    attributes:
+      label: Cómo se evalúa
+      description: Qué se lee o consulta, qué es pass, fail y unknown, y si requiere root.
+    validations:
+      required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: Verificación y remediación
+      description: Comando `verify` que el usuario puede ejecutar, remediación segura y al menos una referencia (CIS, RFC, OWASP, documentación oficial).
+    validations:
+      required: true

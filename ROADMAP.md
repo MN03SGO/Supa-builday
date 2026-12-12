@@ -9,6 +9,7 @@ Este documento separa lo que ya está implementado de lo que solo se ha propuest
 - **Inspector Linux:** perfiles `basic`/`standard`/`deep`; SSH, cuentas, sudo, sysctl, escuchas con contexto de firewall (UFW, nftables, iptables), montajes, MAC, auditd, actualizaciones, cron, SUID/SGID con procedencia dpkg y directorios escribibles, con un resultado por sujeto.
 - **Historial:** SQLite local privado con migraciones que no reinterpretan los datos y `diff` con estados new, regression, persistent, resolved, unknown y suppressed.
 - **Operación:** `config.toml` estricto con precedencia, supresiones con caducidad, `checks list`, formatos text/JSON/JSONL/Markdown/SARIF, códigos de salida para CI y ejemplos de cron y systemd.
+- **Proyecto:** CI con pytest y ruff en Python 3.11–3.14, análisis no bloqueante con bandit y pip-audit, CHANGELOG, plantillas de issue y PR, y guía para añadir comprobaciones.
 
 ## Propuesto (no implementado)
 
