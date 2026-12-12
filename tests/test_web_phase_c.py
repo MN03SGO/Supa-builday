@@ -674,3 +674,72 @@ def test_http_unencrypted_is_low_only_for_confirmed_permanent_in_scope_https_red
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_certificate_thresholds_come_from_config_and_are_validated(monkeypatch, tmp_path):
+    from cybermirror.cli import main as cli_main
+    from cybermirror.core.user_config import UserConfigError, load_user_config
+
+    defaults = load_user_config(tmp_path / "missing.toml")
+    assert (defaults.values["cert_warn_days"], defaults.values["cert_critical_days"]) == (14, 7)
+
+    config = tmp_path / "config.toml"
+    config.write_text("cert_warn_days = 30\ncert_critical_days = 10\n", encoding="utf-8")
+    config.chmod(0o600)
+    captured = {}
+
+    class Recorder(WebSecurityInspector):
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            super().__init__(**kwargs)
+
+        def scan(self, target):
+            return []
+
+    monkeypatch.setattr(cli_main, "WebSecurityInspector", Recorder)
+    result = CliRunner().invoke(app, ["scan", "http://127.0.0.1/", "--config", str(config), "--no-save"])
+    assert result.exit_code == 0, result.output
+    assert (captured["cert_warn_days"], captured["cert_critical_days"]) == (30, 10)
+
+    config.write_text("cert_warn_days = 5\ncert_critical_days = 10\n", encoding="utf-8")
+    with pytest.raises(UserConfigError, match="cert_critical_days"):
+        load_user_config(config)
+
+
+@pytest.mark.parametrize("days, status, severity", [(40, "pass", None), (20, "fail", "low"), (5, "fail", "high")])
+def test_certificate_expiry_uses_custom_thresholds_and_reports_issuer(monkeypatch, days, status, severity):
+    expires = (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%b %d %H:%M:%S %Y GMT")
+
+    class FakeTLS:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def getpeercert(self):
+            return {"notAfter": expires, "issuer": ((("commonName", "Example Issuing CA"),),)}
+
+        def version(self):
+            return "TLSv1.3"
+
+        def cipher(self):
+            return ("TLS_AES_256_GCM_SHA384", "TLSv1.3", 256)
+
+    class FakeCtx:
+        check_hostname = True
+        verify_mode = ssl.CERT_REQUIRED
+
+        def wrap_socket(self, _raw, server_hostname=None):
+            return FakeTLS()
+
+    class FakeRaw(FakeTLS):
+        pass
+
+    monkeypatch.setattr(web_scanner.ssl, "create_default_context", lambda: FakeCtx())
+    monkeypatch.setattr(web_scanner.socket, "create_connection", lambda *_a, **_kw: FakeRaw())
+    item = _by_id(inspect_tls("https://127.0.0.1/", warn_days=30, critical_days=10))["web.tls_expiring"]
+    assert item.status == status
+    assert "issuer: CN=Example Issuing CA" in item.evidence
+    if severity:
+        assert item.finding.severity.value == severity
