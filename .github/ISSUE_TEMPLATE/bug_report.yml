@@ -1,0 +1,45 @@
+name: Error
+description: Un resultado incorrecto, un fallo de la CLI o un comportamiento inesperado.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No incluyas datos reales de auditorías, nombres de host, IP, cuentas, cookies ni secretos. Usa un laboratorio o `cybermirror system --root` con archivos de prueba.
+  - type: input
+    id: version
+    attributes:
+      label: Versión
+      description: Salida de `cybermirror version`.
+      placeholder: CyberMirror 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Entorno
+      description: Distribución y versión, versión de Python y si se ejecutó como root.
+      placeholder: Debian 13, Python 3.13, sin root
+    validations:
+      required: true
+  - type: input
+    id: check
+    attributes:
+      label: check_id afectado
+      description: Si el problema es de una comprobación concreta (véase `cybermirror checks list`).
+      placeholder: sys.network.exposed_listeners
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducirlo
+      description: Comandos exactos y, si aplica, el fragmento mínimo de configuración o de fixture.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Resultado esperado y resultado obtenido
+      description: Incluye el estado (pass/fail/unknown), la severidad y la evidencia, sin datos sensibles.
+    validations:
+      required: true

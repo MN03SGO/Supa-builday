@@ -53,3 +53,48 @@ def test_actions_are_pinned_to_exact_versions():
     assert uses
     for action in uses:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@(v\d+\.\d+\.\d+|[0-9a-f]{40})", action), action
+
+
+def _pyproject():
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def test_pyproject_metadata_is_complete():
+    from cybermirror import __version__
+    project = _pyproject()["project"]
+    assert __version__ == "0.2.0"
+    assert project["dynamic"] == ["version"]
+    assert _pyproject()["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "cybermirror.__version__"}
+    assert project["description"] and project["license"] == "MIT" and project["readme"] == "README.en.md"
+    assert project["scripts"] == {"cybermirror": "cybermirror.cli.main:app"}
+    assert {"Homepage", "Source", "Issues", "Changelog"} <= set(project["urls"])
+    assert "Topic :: Security" in project["classifiers"]
+
+
+def test_python_classifiers_match_the_ci_matrix():
+    classifiers = _pyproject()["project"]["classifiers"]
+    declared = {item.rsplit(" ", 1)[1] for item in classifiers
+                if re.fullmatch(r"Programming Language :: Python :: 3\.\d+", item)}
+    assert declared == set(_workflow()["jobs"]["test"]["strategy"]["matrix"]["python-version"])
+
+
+def test_changelog_follows_keep_a_changelog_and_documents_the_release():
+    from cybermirror import __version__
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "Keep a Changelog" in text and "## [Unreleased]" in text
+    assert re.search(rf"^## \[{re.escape(__version__)}\] - \d{{4}}-\d{{2}}-\d{{2}}$", text, re.M)
+    release = text.split(f"## [{__version__}]", 1)[1].split("\n## [", 1)[0]
+    assert "Supabase" in release and "### Eliminado" in release
+    assert f"[{__version__}]: https://github.com/" in text
+
+
+def test_issue_and_pr_templates_and_contributing_contract_exist():
+    templates = ROOT / ".github/ISSUE_TEMPLATE"
+    for name in ("bug_report.yml", "check_proposal.yml", "config.yml"):
+        assert isinstance(yaml.safe_load((templates / name).read_text(encoding="utf-8")), dict), name
+    assert (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8").strip()
+    contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    assert "## Cómo añadir una comprobación" in contributing
+    for term in ("check_id", "severity", "confidence", "evidence", "remediation", "verify", "references",
+                 "un `CheckResult` por sujeto", "`pass`, `fail` y `unknown`"):
+        assert term in contributing, term

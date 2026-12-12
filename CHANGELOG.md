@@ -1,0 +1,54 @@
+# Changelog
+
+Todos los cambios relevantes de este proyecto se documentan en este archivo.
+
+El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto usa [versionado semántico](https://semver.org/lang/es/). Mientras la versión mayor sea 0, una versión menor puede introducir cambios incompatibles.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-12
+
+Primera versión de CyberMirror como CLI local y autónoma. **Rompe la compatibilidad con el MVP 0.1.0**: ya no hay interfaz web, integración con Supabase ni despliegue en Vercel.
+
+### Eliminado
+
+- La interfaz web (`cybermirror/web`), la integración con Supabase (`cybermirror/integrations`, migraciones y políticas RLS), la gestión de sesiones, el despliegue en Vercel y las dependencias `python-dotenv` y `keyring`. Todo el funcionamiento es local y no requiere cuentas ni servicios externos.
+
+### Cambiado
+
+- **Incompatible:** los informes JSON usan un modelo nuevo en el que cada resultado tiene `check_id`, `subject` y estado `pass`/`fail`/`unknown`. `cybermirror report` no puede leer los informes del MVP.
+- **Incompatible:** se requiere Python 3.11 o superior.
+- **Incompatible:** las comprobaciones con varios elementos (escuchas, SUID/SGID, directorios escribibles, shells de servicio, cron y claves SSH) generan un resultado por sujeto en lugar de uno agregado. Los historiales antiguos se migran sin reinterpretarse y `diff` marca como `unknown` las comparaciones entre ambos formatos.
+- La salida visible de la herramienta está en inglés; la documentación, en español, con un README en inglés.
+- HSTS solo falla si falta la cabecera o si `max-age` está por debajo del mínimo; la ausencia de `includeSubDomains` es una nota.
+- `web.http_unencrypted` baja a `low` solo cuando se confirma una cadena de redirecciones permanentes a HTTPS dentro del scope.
+
+### Añadido
+
+- Motor con registro explícito de módulos, scope obligatorio y fail-closed para objetivos remotos (URL base, `host:puerto`, host, IP y CIDR) y resultados validados con huellas estables.
+- Historial SQLite local y privado, con migraciones, etiquetas y `diff` con los estados new, regression, persistent, resolved, unknown y suppressed.
+- Formatos text, JSON, JSONL, Markdown y SARIF; `--fail-on` y códigos de salida para CI.
+- Inspector Linux de solo lectura con perfiles `basic`, `standard` y `deep`: SSH, cuentas, sudo, sysctl, escuchas con contexto de firewall (UFW, nftables, iptables), montajes, AppArmor/SELinux, auditd, actualizaciones automáticas, cron, SUID/SGID con procedencia dpkg y directorios escribibles, con recorridos acotados y `--root` para fixtures.
+- Inspector web pasivo: TLS (verificación, caducidad configurable con emisor, versión, cifrado y TLS 1.0/1.1 en `deep`), redirecciones dentro del scope con evaluación de la respuesta final, cabeceras evaluadas por valor y solo donde aplican, cookies, Cache-Control, CORS, divulgación de versiones y crawl pasivo del mismo origen como metadato del informe.
+- `config.toml` estricto con precedencia CLI > entorno > archivo > valores por defecto y `cybermirror config show`.
+- Supresiones de riesgo aceptado con caducidad obligatoria y globs por `subject` (`cybermirror suppress add|list|remove|prune`); no se aplican si el archivo es escribible por el grupo o por otros.
+- `cybermirror checks list [--format text|md|json]` y la tabla de comprobaciones del README generada con `scripts/gen_checks_doc.py`.
+- CI con pytest y ruff en Python 3.11–3.14 y un job no bloqueante con bandit y pip-audit; plantillas de issue y de PR, y guía para añadir comprobaciones.
+
+### Seguridad
+
+- La base de datos se crea con permisos 0600 en un directorio 0700, y la herramienta no sigue enlaces simbólicos al escribirla.
+- Los informes guardan solo los nombres de las cookies, nunca sus valores, y se neutralizan los caracteres de control y el Markdown no confiable.
+
+## [0.1.0] - 2026-12-10
+
+MVP creado en un evento de desarrollo de 90 minutos.
+
+### Añadido
+
+- CLI con inspección web básica de una URL y comprobaciones básicas del sistema.
+- Interfaz web con filtros de hallazgos, persistencia en Supabase con RLS y despliegue en Vercel.
+
+[Unreleased]: https://github.com/MN03SGO/Supa-builday/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MN03SGO/Supa-builday/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/MN03SGO/Supa-builday/releases/tag/v0.1.0
