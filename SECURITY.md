@@ -4,4 +4,4 @@ CyberMirror está destinado a sistemas propios o evaluaciones autorizadas. Los i
 
 Para informar de una vulnerabilidad, utiliza el mecanismo de divulgación privada de seguridad del repositorio cuando esté disponible; no publiques detalles explotables en un issue público. Describe el problema, versiones afectadas y pasos reproducibles sobre un laboratorio controlado. No incluyas credenciales ni datos reales.
 
-CyberMirror no sustituye una auditoría profesional. La base de datos y los informes contienen información sensible: la herramienta crea la base de datos con permisos 0600 en un directorio 0700, pero debes proteger también los informes que exportes.
+CyberMirror no sustituye una auditoría profesional. La base de datos y los informes contienen información sensible: la herramienta mantiene la base de datos en 0600 dentro de un directorio 0700, crea los informes de `--output` con 0600, no sigue enlaces simbólicos al leer ni escribir sus archivos y no guarda valores de cookies ni query strings de las redirecciones. Aun así, protege los informes que compartas.

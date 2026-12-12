@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from cybermirror.core import safe_files
 from cybermirror.core.models import local_host_target
 
 
@@ -94,7 +95,9 @@ def check_scope(target: str, path: Path | None = None) -> None:
         return
     scope_path = path if path is not None else default_scope_path()
     try:
-        lines = scope_path.read_text(encoding="utf-8").splitlines()
+        lines = safe_files.read_text(scope_path).splitlines()
+    except safe_files.SymlinkError as exc:
+        raise ScopeError(f"Scope file must not be a symbolic link: {scope_path}") from exc
     except (OSError, UnicodeError) as exc:
         raise ScopeError(f"Cannot read scope file: {scope_path}") from exc
     allowed = False

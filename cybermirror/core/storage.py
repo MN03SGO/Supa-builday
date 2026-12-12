@@ -1,8 +1,10 @@
 """Private local SQLite audit history."""
+import errno
 import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 
 from cybermirror import __version__
 from cybermirror.core.models import AuditResult, CheckResult, check_fingerprint, fingerprint, normalize_target
@@ -14,6 +16,10 @@ RESULT_FORMAT = 2
 SCHEMA_VERSION = 5
 
 
+class UnsafeStoragePath(PermissionError):
+    """The database path could expose or redirect the history (symlink, foreign owner, shared directory)."""
+
+
 class DuplicateLabelError(ValueError):
     """A label is already assigned to this target."""
 
@@ -23,8 +29,12 @@ def database_path(path: Path | None = None) -> Path:
         return path.expanduser()
     if os.environ.get("CYBERMIRROR_DB"):
         return Path(os.environ["CYBERMIRROR_DB"]).expanduser()
+    return default_data_dir() / "cybermirror.db"
+
+
+def default_data_dir() -> Path:
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share").expanduser()
-    return data / "cybermirror" / "cybermirror.db"
+    return data / "cybermirror"
 
 
 SCHEMA = """
@@ -89,19 +99,48 @@ def migrate_checks(db: sqlite3.Connection) -> None:
                        (run_id, fp, module, check_id, subject, status, "Imported from version 1"))
 
 
+def _prepare_directory(directory: Path) -> None:
+    """Keep the data directory private: 0700 when it is ours, never writable by others otherwise."""
+    if os.path.islink(directory):
+        raise UnsafeStoragePath(f"Database directory must not be a symlink: {directory}")
+    created = not directory.exists()
+    if created:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise UnsafeStoragePath(f"Database directory is not a directory: {directory}")
+    if created or directory == default_data_dir():
+        if info.st_uid != os.geteuid():
+            raise UnsafeStoragePath(f"Database directory is owned by another user: {directory}")
+        os.chmod(directory, 0o700)
+    elif info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not info.st_mode & stat.S_ISVTX:
+        # Another user could replace the database with a symlink between the checks and the open.
+        raise UnsafeStoragePath(f"Database directory is writable by other users: {directory}")
+
+
+def _prepare_file(path: Path) -> None:
+    """Create or reopen the database without following symlinks and force mode 0600."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise UnsafeStoragePath(f"Database path must not be a symlink: {path}") from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise UnsafeStoragePath(f"Database path is not a regular file: {path}")
+        if info.st_uid != os.geteuid():
+            raise UnsafeStoragePath(f"Database file is owned by another user: {path}")
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
     path = database_path(path)
-    if not path.parent.exists():
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.is_symlink():
-        raise ValueError("Database path must not be a symlink")
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        pass
-    else:
-        os.close(fd)
-    os.chmod(path, 0o600)
+    _prepare_directory(path.parent)
+    _prepare_file(path)
     db = sqlite3.connect(path)
     try:
         db.execute("PRAGMA foreign_keys = ON")

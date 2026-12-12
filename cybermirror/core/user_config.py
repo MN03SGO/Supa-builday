@@ -7,6 +7,8 @@ import stat
 import tomllib
 from typing import Any
 
+from cybermirror.core import safe_files
+
 VALID_PROFILES = ("basic", "standard", "deep")
 HSTS_MAX_AGE_FLOOR = 15552000
 VALID_SEVERITIES = ("informational", "low", "medium", "high", "critical")
@@ -156,12 +158,16 @@ def load_user_config(path: Path | None = None, cli_overrides: dict[str, Any] | N
     sources = {k: "default" for k in DEFAULTS}
     warnings: list[str] = []
 
-    if cfg_path.exists():
+    if safe_files.exists(cfg_path):
+        if safe_files.is_symlink(cfg_path):
+            raise UserConfigError(f"Config file must not be a symbolic link: {cfg_path}")
         warning = _check_world_writable(cfg_path)
         if warning:
             warnings.append(warning)
         try:
-            text = cfg_path.read_text(encoding="utf-8")
+            text = safe_files.read_text(cfg_path)
+        except safe_files.SymlinkError as exc:
+            raise UserConfigError(f"Config file must not be a symbolic link: {cfg_path}") from exc
         except (OSError, UnicodeError) as exc:
             raise UserConfigError(f"Cannot read config file {cfg_path}: {exc}") from exc
         try:

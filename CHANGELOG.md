@@ -37,8 +37,9 @@ Primera versión de CyberMirror como CLI local y autónoma. **Rompe la compatibi
 
 ### Seguridad
 
-- La base de datos se crea con permisos 0600 en un directorio 0700, y la herramienta no sigue enlaces simbólicos al escribirla.
-- Los informes guardan solo los nombres de las cookies, nunca sus valores, y se neutralizan los caracteres de control y el Markdown no confiable.
+- La base de datos se mantiene en 0600 y su directorio en 0700 (corregidos al abrirla); se rechazan directorios escribibles por otros usuarios sin bit sticky y archivos de otros propietarios.
+- `--output`, `--db`, `--scope`, `--config` y el archivo de supresiones no siguen enlaces simbólicos, tampoco rotos; los informes de `--output` se crean con 0600.
+- Los informes, logs e historial guardan solo los nombres de las cookies, nunca sus valores; las URL de redirección se muestran sin query string ni fragmento, y se neutralizan los caracteres de control y el Markdown no confiable.
 
 ## [0.1.0] - 2026-12-10
 

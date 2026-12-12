@@ -132,6 +132,15 @@ def _safe_clip(value: str, limit: int = MAX_EVIDENCE_VALUE) -> str:
     return cleaned
 
 
+def _display_url(url: str, limit: int = MAX_URL_LENGTH) -> str:
+    """Show a URL without its query or fragment, which can carry tokens (e.g. OAuth codes)."""
+    parts = urlsplit(url)
+    shown = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    if parts.query:
+        shown += "?[redacted]"
+    return _safe_clip(shown, limit)
+
+
 def validate_url(value: str) -> str:
     if not isinstance(value, str) or not value or len(value) > MAX_URL_LENGTH:
         raise ValueError("URL must contain 1 to 2048 characters")
@@ -1001,7 +1010,7 @@ class WebSecurityInspector:
                                 title="HTTP does not redirect to HTTPS",
                                 description="A redirect loop was detected before reaching HTTPS.",
                                 severity="medium", confidence="high",
-                                evidence=f"Redirect loop at {_safe_clip(next_url)}",
+                                evidence=f"Redirect loop at {_display_url(next_url)}",
                                 remediation="Fix redirect configuration to point directly to HTTPS.",
                                 verify=f"curl -sI {target}", references=REDIRECT_REFS,
                             )
@@ -1017,7 +1026,7 @@ class WebSecurityInspector:
                             redirect_check = check(
                                 MODULE, target, "web.http_to_https_redirect", "redirect", "pass",
                                 title="HTTP does not redirect to HTTPS", severity="medium", confidence="high",
-                                detail=f"Redirected to HTTPS in {hops} hop(s): {' -> '.join(_safe_clip(u, 80) for u in redirect_chain)}",
+                                detail=f"Redirected to HTTPS in {hops} hop(s): {' -> '.join(_display_url(u, 80) for u in redirect_chain)}",
                                 verify=f"curl -sIL --max-redirs 5 {target}", references=REDIRECT_REFS,
                             )
 
@@ -1046,7 +1055,7 @@ class WebSecurityInspector:
 
                 detail = f"Status: {final_status if final_status is not None else 'unavailable'}; HTTP version: {final_http_version}"
                 if len(redirect_chain) > 1:
-                    detail += f"; final URL: {_safe_clip(current_url, 120)}; chain: {' -> '.join(_safe_clip(u, 80) for u in redirect_chain)}"
+                    detail += f"; final URL: {_display_url(current_url, 120)}; chain: {' -> '.join(_display_url(u, 80) for u in redirect_chain)}"
                 if final_unavailable:
                     detail += f"; {final_unavailable}"
                 if final_truncated:
@@ -1054,8 +1063,8 @@ class WebSecurityInspector:
                 results.append(check(MODULE, target, "web.http_response", "response", "pass",
                                      detail=detail, verify=f"curl -sI {target}", references=HTTP_REFS))
                 results.append(ModuleMetadata(key="redirects", value={
-                    "chain": [_safe_clip(url, MAX_URL_LENGTH) for url in redirect_chain],
-                    "final_url": _safe_clip(current_url, MAX_URL_LENGTH),
+                    "chain": [_display_url(url) for url in redirect_chain],
+                    "final_url": _display_url(current_url),
                     "final_status": final_status,
                     "followed": self.follow_redirects,
                     **({"final_response": final_unavailable} if final_unavailable else {}),

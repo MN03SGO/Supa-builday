@@ -13,6 +13,7 @@ import typer
 from pydantic import ValidationError
 
 from cybermirror import __version__
+from cybermirror.core import safe_files
 from cybermirror.core.comparison import compare, history as read_history
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity, local_host_target, normalize_target
@@ -272,7 +273,11 @@ def display_and_export(result: AuditResult, output: Optional[Path], fail_on: Opt
     if output is not None:
         try:
             output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+            # Reports are sensitive: never follow a symlink, and create new files as 0600.
+            safe_files.write_text(output, result.model_dump_json(indent=2) + "\n")
+        except safe_files.SymlinkError as exc:
+            typer.echo(f"Could not write report: output path must not be a symlink: {output}", err=True)
+            raise typer.Exit(3) from exc
         except OSError as exc:
             typer.echo(f"Could not write report: {exc}", err=True)
             raise typer.Exit(3) from exc
@@ -301,10 +306,13 @@ def validate_label(target: str, db: Optional[Path], label: Optional[str]) -> Non
     if not label.strip() or label.isdecimal():
         raise typer.BadParameter("Labels must be nonempty and cannot be numeric", param_hint="--label")
     path = database_path(db)
+    if os.path.islink(path) or os.path.islink(path.parent):
+        typer.echo(f"Could not read history: database path must not be a symlink: {path}", err=True)
+        raise typer.Exit(3)
     if not path.exists():
         return
     try:
-        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
         try:
             duplicate = connection.execute("SELECT 1 FROM runs WHERE target = ? AND label = ? LIMIT 1",
                                            (normalize_target(target), label)).fetchone()
