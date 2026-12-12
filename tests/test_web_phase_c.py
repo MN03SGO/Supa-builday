@@ -645,3 +645,32 @@ def test_unreachable_final_hop_marks_header_checks_unknown_and_reports_chain():
     assert redirects["chain"] == [base, closed] and redirects["final_url"] == closed
     text = render(result, "text")
     assert "web_inspector.redirects" in text and closed in text
+
+
+def test_http_unencrypted_is_low_only_for_confirmed_permanent_in_scope_https_redirect(tmp_path):
+    closed = _closed_port_url().replace("http://", "https://")
+    server, base = _redirect_server({
+        "/permanent": (301, [("Location", "/permanent2")]),
+        "/permanent2": (308, [("Location", closed)]),
+        "/temporary": (302, [("Location", "/temporary2")]),
+        "/temporary2": (301, [("Location", closed)]),
+        "/outside": (301, [("Location", "https://203.0.113.10/")]),
+        "/plain": (200, [("Content-Type", "text/html")]),
+    })
+    scope = tmp_path / "scope.txt"
+    scope.write_text("198.51.100.0/24\n", encoding="utf-8")
+
+    def http_check(path, follow):
+        items = WebSecurityInspector(follow_redirects=follow, scope=scope).scan(base + path)
+        return _by_id(items)["web.http_unencrypted"].finding
+
+    try:
+        permanent = http_check("permanent", True)
+        assert (permanent.severity.value, permanent.evidence) == ("low", "redirects to HTTPS")
+        for path, follow in (("permanent", False), ("temporary", True), ("outside", True), ("plain", True)):
+            finding = http_check(path, follow)
+            assert finding.severity.value == "medium", (path, follow)
+            assert finding.evidence == "Scheme: http"
+    finally:
+        server.shutdown()
+        server.server_close()
