@@ -312,9 +312,9 @@ Un código de salida 1 marca el servicio como fallido, lo que sirve como alerta.
 
 La base de datos y los informes contienen información sensible: nombres de host, puertos, cuentas, rutas y configuración. CyberMirror:
 
-- Crea el directorio de datos con permisos 0700 y la base de datos con 0600.
-- Se niega a usar una base de datos que sea un enlace simbólico.
-- No guarda valores de cookies, cabeceras de autorización ni cuerpos de respuesta: solo nombres de cookie y atributos ausentes.
+- Mantiene la base de datos en 0600 y el directorio de datos (y cualquier directorio que cree) en 0700, y los corrige cada vez que abre la base de datos. Un directorio que elijas y ya exista no se modifica, pero se rechaza si otros usuarios pueden escribir en él sin el bit sticky.
+- No sigue enlaces simbólicos: rechaza una base de datos o un directorio de datos enlazados, y un `--output`, `--scope`, `--config` o archivo de supresiones que sea un enlace (aunque esté roto). Los informes de `--output` se crean con permisos 0600.
+- No guarda valores de cookies, cabeceras de la respuesta ni cuerpos: solo nombres de cookie y atributos ausentes. Las URL de las redirecciones se muestran sin query string ni fragmento (`?[redacted]`), porque pueden contener tokens.
 - No envía nada fuera del equipo.
 
 Aun así, no compartas la base de datos ni los informes sin revisarlos y guárdalos fuera de repositorios públicos.

@@ -312,9 +312,9 @@ An exit code of 1 marks the service as failed, which works as an alert. For chec
 
 The database and the reports contain sensitive information: host names, ports, accounts, paths and configuration. CyberMirror:
 
-- Creates the data directory with mode 0700 and the database with mode 0600.
-- Refuses to use a database that is a symbolic link.
-- Does not store cookie values, authorization headers or response bodies: only cookie names and missing attributes.
+- Keeps the database at mode 0600 and the data directory (and any directory it creates) at 0700, and fixes both every time it opens the database. An existing directory you choose is never changed, but it is refused if other users can write to it without the sticky bit.
+- Does not follow symbolic links: it refuses a linked database or data directory, and an `--output`, `--scope`, `--config` or suppressions file that is a link (even a dangling one). `--output` reports are created with mode 0600.
+- Does not store cookie values, response headers or bodies: only cookie names and missing attributes. Redirect URLs are shown without their query string or fragment (`?[redacted]`), because they can carry tokens.
 - Sends nothing off the machine.
 
 Even so, review the database and reports before sharing them, and keep them out of public repositories.

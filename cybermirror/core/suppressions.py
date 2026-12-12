@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import tomllib
 
+from cybermirror.core import safe_files
 from cybermirror.core.models import Finding
 
 MAX_SUPPRESSION_DAYS = 365
@@ -135,8 +136,10 @@ def validate_entry(raw: dict, index: int = 1, today: date | None = None) -> Supp
 def load_suppressions(path: Path | None = None, today: date | None = None) -> tuple[list[Suppression], list[str]]:
     """Return (active_suppressions, warning_messages)."""
     sup_path = path if path is not None else default_suppressions_path()
-    if not sup_path.exists():
+    if not safe_files.exists(sup_path):
         return [], []
+    if safe_files.is_symlink(sup_path):
+        raise SuppressionError(f"Suppressions file must not be a symbolic link: {sup_path}")
     try:
         mode = sup_path.stat().st_mode
     except OSError:
@@ -145,7 +148,7 @@ def load_suppressions(path: Path | None = None, today: date | None = None) -> tu
     if warning:
         return [], [warning]
     try:
-        text = sup_path.read_text(encoding="utf-8")
+        text = safe_files.read_text(sup_path)
     except (OSError, UnicodeError) as exc:
         raise SuppressionError(f"Cannot read suppressions file {sup_path}: {exc}") from exc
     try:
@@ -177,10 +180,10 @@ def load_suppressions(path: Path | None = None, today: date | None = None) -> tu
 def load_all_suppressions(path: Path | None = None, today: date | None = None) -> list[Suppression]:
     """Load both active and expired suppressions for management commands."""
     sup_path = path if path is not None else default_suppressions_path()
-    if not sup_path.exists():
+    if not safe_files.exists(sup_path):
         return []
     try:
-        text = sup_path.read_text(encoding="utf-8")
+        text = safe_files.read_text(sup_path)
         data = tomllib.loads(text)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise SuppressionError(f"Cannot read suppressions file {sup_path}: {exc}") from exc
@@ -217,9 +220,10 @@ def save_suppressions(entries: list[Suppression], path: Path | None = None) -> P
         blocks.append("\n".join(lines))
     content = "\n\n".join(blocks) + ("\n" if blocks else "")
     # New files are private so a permissive umask cannot make them ignored; existing modes are kept.
-    fd = os.open(sup_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        stream.write(content)
+    try:
+        safe_files.write_text(sup_path, content)
+    except OSError as exc:
+        raise SuppressionError(f"Cannot write suppressions file {sup_path}: {exc}") from exc
     return sup_path
 
 
