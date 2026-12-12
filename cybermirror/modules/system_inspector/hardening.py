@@ -45,6 +45,13 @@ SENSITIVE_PROCESSES = frozenset({"sshd", "ssh", "sshd-session", "telnetd", "in.t
                                  "xtigervnc", "vncserver", "postgres", "postmaster", "mysqld", "mariadbd",
                                  "redis-server", "mongod"})
 MAX_EVIDENCE_ITEMS = 20
+# Paths and addresses that are the object of the audit: they are read, walked or compared, never
+# used to create temporary files or to bind sockets.
+AUDITED_TMP = "/tmp"  # nosec B108 # - audited mount point and walk root, not a temp file this tool creates
+AUDITED_VAR_TMP = "/var/tmp"  # nosec B108 # - audited mount point and walk root, not a temp file this tool creates
+AUDITED_DEV_SHM = "/dev/shm"  # nosec B108 # - audited mount point, never written by this tool
+IPV4_ANY = "0.0.0.0"  # nosec B104 # - wildcard address parsed from ss output and compared; nothing is bound
+IPV6_ANY = "::"  # Wildcard address parsed from ss output and compared; bandit does not flag it.
 MAX_GRANULAR_RESULTS = 200
 
 
@@ -338,7 +345,7 @@ class Context:
             raise Unknown(f"Cannot enumerate /lib* roots: {exc}") from exc
         requested = ["/usr", "/bin", "/sbin", *libraries, "/opt", "/etc"]
         if self.inspector.profile == "deep":
-            requested.extend(("/home", "/tmp", "/var/tmp"))
+            requested.extend(("/home", AUDITED_TMP, AUDITED_VAR_TMP))
         candidates = []
         for logical in requested:
             try:
@@ -924,7 +931,7 @@ def _parse_ss_listeners(output):
         if not separator or not port.isdigit() or not 1 <= int(port) <= 65535:
             raise Unknown(f"Unrecognized listening address: {address}")
         host = host.strip("[]")
-        if host in ("0.0.0.0", "::", "*"):
+        if host in (IPV4_ANY, IPV6_ANY, "*"):
             names = {name.lower() for name in re.findall(r'\("([^"\n]+)",pid=', line)}
             rows.append((host, int(port), names))
     return rows
@@ -1041,7 +1048,7 @@ MOUNT_RULES = tuple(
     Rule("sys.mount." + name, path, "low", "high", f"Insufficient mount options for {path}",
          f"Configure nodev,nosuid,noexec for {path} in /etc/fstab and remount using your normal procedure.",
          f"findmnt -no TARGET,OPTIONS --target {path}", CIS, False, "standard")
-    for name, path in (("tmp", "/tmp"), ("var_tmp", "/var/tmp"), ("dev_shm", "/dev/shm"))
+    for name, path in (("tmp", AUDITED_TMP), ("var_tmp", AUDITED_VAR_TMP), ("dev_shm", AUDITED_DEV_SHM))
 )
 
 
@@ -1053,7 +1060,7 @@ def mount_options(ctx, target):
     path, _kind, options = max(reversed(matches), key=lambda row: len(row[0]))
     missing = {"nodev", "nosuid", "noexec"} - options
     note = "; only noexec is missing" if missing == {"noexec"} else ""
-    if target == "/var/tmp" and path != target:
+    if target == AUDITED_VAR_TMP and path != target:
         note += "; /var/tmp is not a separate mount"
         remediation = ("Create a bind mount for /var/tmp with sudo mount --bind /var/tmp /var/tmp and "
                        "sudo mount -o remount,bind,nodev,nosuid,noexec /var/tmp, or use a dedicated partition; "
@@ -1383,7 +1390,7 @@ def listener_offenders(ctx):
         allowed_from_any = policy.allow_all or port in policy.ports
         scope_unknown = policy.unknown_all or port in policy.unknown_ports
         blocked = (policy.state == "deny" and not allowed_from_any and not scope_unknown
-                   and (host == "0.0.0.0" or ipv6))
+                   and (host == IPV4_ANY or ipv6))
         if blocked and restricted:
             evidence, severity, confidence = f"{line} — restricted to {', '.join(sorted(restricted))}", "low", "high"
         elif blocked:
@@ -1398,7 +1405,7 @@ def listener_offenders(ctx):
             notes.append(firewall_note)
         elif policy.warnings:
             notes.extend(policy.warnings)
-        if policy.state == "deny" and host != "0.0.0.0" and not ipv6:
+        if policy.state == "deny" and host != IPV4_ANY and not ipv6:
             notes.append("IPv6 firewall coverage could not be verified")
         offenders.append((subject, evidence, {"severity": severity, "confidence": confidence, "note": "; ".join(notes)}))
     return offenders, "No non-exempt exposed listeners"
