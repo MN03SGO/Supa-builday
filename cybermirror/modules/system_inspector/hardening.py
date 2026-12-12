@@ -1298,7 +1298,11 @@ def service_shell_offenders(ctx):
 
 def listener_allowlist(ctx):
     """Return (ports, processes, subject patterns) from the allowlist file and configuration."""
-    ports, processes, subjects = set(ctx.listener_ports), {name.lower() for name in ctx.listener_processes}, set()
+    ports, processes, subjects = set(ctx.listener_ports), set(), set()
+    for name in ctx.listener_processes:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+            raise Unknown(f"Invalid process in allowed_listener_processes: {name}")
+        processes.add(name.lower())
     if ctx.listener_allowlist is None:
         return ports, processes, subjects
     try:
@@ -1313,8 +1317,13 @@ def listener_allowlist(ctx):
         if not entry:
             continue
         key, sep, value = entry.partition(":")
-        if sep and key == "port" and value.isdecimal() and 1 <= int(value) <= 65535:
-            ports.add(int(value))
+        port_range = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", value) if sep and key == "port" else None
+        if port_range:
+            start = int(port_range.group(1))
+            end = int(port_range.group(2) or start)
+            if not 1 <= start <= end <= 65535:
+                raise Unknown(f"Invalid listener allowlist entry, line {number}")
+            ports.update(range(start, end + 1))
         elif sep and key == "process" and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
             processes.add(value.lower())
         elif sep and key == "subject" and re.fullmatch(r"\S{1,256}", value):

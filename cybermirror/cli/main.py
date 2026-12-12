@@ -431,7 +431,9 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
                                             max_seconds=eff_walk_seconds, exclude_paths=tuple(exclude_path or ()),
                                             listener_allowlist=listener_allowlist,
                                             suid_baseline=tuple(loaded.values["suid_baseline"]),
-                                            service_exceptions=tuple(loaded.values["service_shell_exceptions"]))
+                                            service_exceptions=tuple(loaded.values["service_shell_exceptions"]),
+                                            listener_ports=tuple(loaded.values["allowed_listener_ports"]),
+                                            listener_processes=tuple(loaded.values["allowed_listener_processes"]))
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()
