@@ -184,7 +184,7 @@ def test_tls_checks_standard_and_deep_with_fake_sockets(monkeypatch):
                 return False
 
             def getpeercert(self):
-                return {"notAfter": expires}
+                return {"notAfter": expires, "issuer": ((("organizationName", "Test CA"),), (("commonName", "Test Root"),))}
 
             def version(self):
                 return version
@@ -228,8 +228,14 @@ def test_tls_checks_standard_and_deep_with_fake_sockets(monkeypatch):
 
     make_fake_tls(days=20)
     checks = _by_id(inspect_tls("https://127.0.0.1/"))
+    assert checks["web.tls_expiring"].status == "pass"
+
+    make_fake_tls(days=10)
+    checks = _by_id(inspect_tls("https://127.0.0.1/"))
     assert checks["web.tls_expiring"].status == "fail"
-    assert checks["web.tls_expiring"].finding.severity.value == "medium"
+    assert checks["web.tls_expiring"].finding.severity.value == "low"
+    assert "issuer:" in checks["web.tls_expiring"].finding.evidence
+    assert "Test Root" in checks["web.tls_expiring"].finding.evidence
 
     make_fake_tls(days=3, version="TLSv1.1", cipher="RC4-SHA", legacy_accept=True)
     checks = _by_id(inspect_tls("https://127.0.0.1/", deep=True))
