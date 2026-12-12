@@ -431,3 +431,51 @@ def test_non_html_skips_csp_framing_permissions_and_cors_wildcard_is_low():
     assert ref_checks["web.cors_permissive"].status == "fail"
     assert ref_checks["web.cors_permissive"].finding.severity.value == "high"
 
+
+def test_unfollowed_redirect_skips_headers_and_permanent_https_lowers_severity():
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/":
+                self.send_response(301)
+                self.send_header("Location", "https://127.0.0.1/final")
+                self.end_headers()
+            elif self.path == "/hop":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(b"<html>ok</html>")
+
+        def log_message(self, *_args):
+            pass
+
+    server, base = _start_server(RedirectHandler)
+    try:
+        unfollowed = _by_id(WebSecurityInspector(follow_redirects=False).scan(base))
+        assert unfollowed["web.http_unencrypted"].finding.severity.value == "medium"
+        for ident in (
+            "web.content_security_policy_missing",
+            "web.permissions_policy_missing",
+            "web.framing_missing",
+            "web.cookies_cache_control",
+        ):
+            assert unfollowed[ident].status == "unknown"
+            assert unfollowed[ident].detail == "redirect response"
+
+        perm = _by_id(WebSecurityInspector(follow_redirects=True).scan(base))
+        assert perm["web.http_unencrypted"].finding.severity.value == "low"
+        assert perm["web.http_unencrypted"].finding.evidence == "redirects to HTTPS"
+        assert "chain:" in perm["web.http_response"].detail
+        assert "final URL:" in perm["web.http_response"].detail
+
+        followed_final = _by_id(WebSecurityInspector(follow_redirects=True).scan(base + "hop"))
+        assert followed_final["web.x_content_type_options_missing"].status == "pass"
+        assert followed_final["web.content_security_policy_missing"].status == "fail"
+    finally:
+        server.shutdown()
+        server.server_close()
+
