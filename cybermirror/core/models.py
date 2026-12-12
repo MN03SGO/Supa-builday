@@ -19,6 +19,10 @@ def local_host_target() -> str:
     return f"host:{socket.gethostname().lower()}"
 
 
+# Subject suffix of the summary result emitted when a granular check exceeds its result cap.
+OVERFLOW_SUFFIX = ":overflow"
+
+
 class Severity(str, Enum):
     INFORMATIONAL = "informational"
     LOW = "low"

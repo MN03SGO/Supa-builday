@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from cybermirror.modules.system_inspector.hardening import SYSCTL_KEYS, all_rules
+from cybermirror.modules.system_inspector.hardening import GRANULAR_CHECK_IDS, SYSCTL_KEYS, all_rules
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 
 
@@ -54,6 +54,10 @@ class Runner:
         else:
             value = ""
         return subprocess.CompletedProcess(args, 0, value, "")
+
+
+def _by_subject(results, check_id):
+    return {item.subject: item for item in results if item.check_id == check_id}
 
 
 def put(root, path, content, mode=0o644):
@@ -226,7 +230,11 @@ def test_each_check_pass_fail_and_unknown(lab, check_id, subject, state):
     inspector = SystemSecurityInspector(root=root, runner=runner, profile="deep", privileged=privileged,
                                         max_entries=max_entries, max_seconds=10)
     results = inspector.scan("localhost")
-    item = next(result for result in results if result.check_id == check_id and result.subject == subject)
+    if state == "fail" and check_id in GRANULAR_CHECK_IDS:
+        # Granular checks report each offender under its own subject.
+        item = next(result for result in results if result.check_id == check_id)
+    else:
+        item = next(result for result in results if result.check_id == check_id and result.subject == subject)
     assert item.status == state, (check_id, state, item.detail)
     assert item.evidence and item.remediation and item.verify and item.references
     assert item.confidence in ("high", "medium", "low")
@@ -757,14 +765,16 @@ def test_listener_severity_and_readable_evidence(lab):
     runner.ss += ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("nginx",pid=8,fd=1))\n'
                   'LISTEN 0 128 [::]:5432 [::]:* users:(("postgres",pid=9,fd=2))\n')
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
-    item = next(item for item in results if item.check_id == "sys.network.exposed_listeners")
-    assert item.status == "fail" and item.severity.value == "medium"
-    assert "0.0.0.0:8080 nginx" in item.evidence and "[::]:5432 postgres" in item.evidence
-    assert "LISTEN" not in item.evidence and "pid=" not in item.evidence
+    items = _by_subject(results, "sys.network.exposed_listeners")
+    assert set(items) == {"tcp:0.0.0.0:8080", "tcp:[::]:5432"}
+    assert items["tcp:0.0.0.0:8080"].severity.value == "low" and items["tcp:0.0.0.0:8080"].evidence == "0.0.0.0:8080 nginx"
+    assert items["tcp:[::]:5432"].severity.value == "medium" and items["tcp:[::]:5432"].evidence == "[::]:5432 postgres"
+    assert all(item.status == "fail" and "LISTEN" not in item.evidence and "pid=" not in item.evidence
+               for item in items.values())
     runner.ss = 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("nginx",pid=8,fd=1))\n'
-    item = next(item for item in SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
-                if item.check_id == "sys.network.exposed_listeners")
-    assert item.status == "fail" and item.severity.value == "low"
+    items = _by_subject(SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost"),
+                        "sys.network.exposed_listeners")
+    assert list(items) == ["tcp:0.0.0.0:8080"] and items["tcp:0.0.0.0:8080"].severity.value == "low"
 
 
 @pytest.mark.parametrize("port", [22, 23, 3389, 5432, 3306, 6379, 27017, 5901])
@@ -890,22 +900,24 @@ def test_suid_package_provenance_and_baseline(lab):
     metadata = put(root, "/var/lib/dpkg/info/custom-package.list", "/usr/bin/custom-owned\n")
     def scan():
         checks = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=False).scan("localhost")
-        return next(item for item in checks if item.check_id == "sys.files.unexpected_suid_sgid")
-    high = scan()
+        return _by_subject(checks, "sys.files.unexpected_suid_sgid")
+    items = scan()
+    assert set(items) == {"/usr/bin/custom-owned", "/usr/bin/custom-unowned"}
+    high = items["/usr/bin/custom-unowned"]
     assert high.status == "fail" and high.severity.value == "high" and high.confidence == "high"
-    assert "/usr/bin/custom-unowned (no owning package)" in high.evidence
-    assert "/usr/bin/custom-owned (package: custom-package)" in high.evidence
-    assert "/usr/bin/pkexec" not in high.evidence
+    assert high.evidence == "/usr/bin/custom-unowned (no owning package)"
+    owned_item = items["/usr/bin/custom-owned"]
+    assert owned_item.severity.value == "low" and owned_item.confidence == "high"
+    assert owned_item.evidence == "/usr/bin/custom-owned (package: custom-package)"
     unowned.unlink()
-    low = scan()
-    assert low.status == "fail" and low.severity.value == "low" and low.confidence == "high"
-    assert "custom-package" in low.evidence
+    low = scan()["/usr/bin/custom-owned"]
+    assert low.status == "fail" and low.severity.value == "low" and "custom-package" in low.evidence
     metadata.unlink()
-    unknown_origin = scan()
+    unknown_origin = scan()["/usr/bin/custom-owned"]
     assert unknown_origin.status == "fail" and unknown_origin.severity.value == "medium" and unknown_origin.confidence == "low"
     assert "package origin unknown" in unknown_origin.evidence
     owned.unlink()
-    assert baseline.exists() and scan().status == "pass"
+    assert baseline.exists() and [item.status for item in scan().values()] == ["pass"]
 
 
 def test_suid_package_metadata_recognizes_merged_usr_alias(lab):
@@ -935,7 +947,7 @@ def test_incomplete_package_index_never_claims_unowned(lab, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["ssh", "cron", "suid", "world"])
-def test_evidence_shows_only_twenty_offenders_and_pass_summary(lab, monkeypatch, kind):
+def test_one_result_per_offender_and_pass_summary(lab, monkeypatch, kind):
     root, runner = lab
     bad = []
     safe = None
@@ -983,14 +995,20 @@ def test_evidence_shows_only_twenty_offenders_and_pass_summary(lab, monkeypatch,
     monkeypatch.setattr(Path, "stat", owner)
     def scan():
         results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
-        return next(item for item in results if item.check_id == ident)
-    failure = scan()
-    assert failure.status == "fail" and len(failure.evidence.splitlines()) == 21
-    assert failure.evidence.splitlines()[-1] == "and 5 more" and safe.name not in failure.evidence
+        return [item for item in results if item.check_id == ident]
+    failures = scan()
+    logical = sorted("/" + str(path.relative_to(root)) for path in bad)
+    assert sorted(item.subject for item in failures) == logical
+    assert all(item.status == "fail" and len(item.evidence.splitlines()) == 1 for item in failures)
+    assert all(item.evidence.startswith(item.subject) for item in failures)
+    assert not any(safe.name in item.evidence for item in failures)
     for path in bad:
         path.chmod(safe_mode)
-    passed = scan()
-    assert passed.status == "pass" and "Inspected " in passed.evidence
+    results = scan()
+    assert len(results) == 1
+    passed = results[0]
+    rule = next(rule for rule in all_rules("deep") if rule.check_id == ident)
+    assert passed.status == "pass" and passed.subject == rule.subject and "Inspected " in passed.evidence
     assert "none" in passed.evidence or "no unsafe" in passed.evidence
     assert safe.name not in passed.evidence
 
@@ -1033,8 +1051,24 @@ def test_incomplete_failure_note_survives_output_and_storage(lab, monkeypatch, t
 
 
 def _listener_result(root, runner):
+    from types import SimpleNamespace
+    from cybermirror.core.models import Severity
     results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
-    return next(item for item in results if item.check_id == "sys.network.exposed_listeners")
+    items = [item for item in results if item.check_id == "sys.network.exposed_listeners"]
+    if len(items) == 1 and items[0].status != "fail":
+        item = items[0]
+        return SimpleNamespace(status=item.status, severity=item.severity, evidence=item.evidence, detail=item.detail, note="")
+    order = [s.value for s in Severity]
+    worst = max(items, key=lambda it: order.index(it.severity.value))
+    ev_lines = []
+    notes = [it.finding.note for it in items if it.finding and it.finding.note]
+    for it in items:
+        ev_lines.append(it.evidence)
+    ev_lines.extend(dict.fromkeys(notes))
+    return SimpleNamespace(status=worst.status, severity=worst.severity,
+                           evidence="\n".join(ev_lines),
+                           detail="\n".join(it.detail for it in items),
+                           note="; ".join(dict.fromkeys(notes)))
 
 
 def test_firewall_deny_lowers_unallowed_listener_severity(lab):
@@ -1287,3 +1321,149 @@ def test_apparmor_enabled_profile_access(lab, privileged, profiles, expected):
     if not privileged:
         assert result.evidence == "AppArmor enabled; profile modes require root"
         assert not any(args[0] == "aa-status" for args, _ in runner.calls)
+
+
+def _audit(root, runner, **kwargs):
+    from cybermirror.core.engine import AuditEngine
+    inspector = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True, **kwargs)
+    engine = AuditEngine()
+    engine.register(inspector)
+    return engine.run(f"test-root:{inspector.root}")
+
+
+def test_granular_results_cap_and_summarize_the_rest():
+    from cybermirror.modules.system_inspector.hardening import MAX_GRANULAR_RESULTS, granular_results
+    rule = next(rule for rule in all_rules("deep") if rule.check_id == "sys.files.world_writable_directories")
+    offenders = [(f"/srv/dir{number:03d}", f"/srv/dir{number:03d}", {}) for number in range(MAX_GRANULAR_RESULTS + 50)]
+    offenders[-1] = (offenders[-1][0], offenders[-1][1], {"severity": "critical"})
+    results = granular_results(rule, "localhost", offenders, "world-writable directories")
+    assert len(results) == MAX_GRANULAR_RESULTS + 1
+    assert [item.subject for item in results[:-1]] == [subject for subject, _e, _x in offenders[:MAX_GRANULAR_RESULTS]]
+    summary = results[-1]
+    assert summary.subject == "world-writable:overflow" and summary.status == "fail"
+    assert summary.severity.value == "critical"
+    lines = summary.evidence.splitlines()
+    assert lines[0] == "and 50 more world-writable directories beyond the 200-result limit:"
+    assert lines[1] == "/srv/dir200" and lines[-1] == "and 30 more"
+
+
+def test_service_shells_and_cron_report_one_result_per_subject(lab):
+    root, runner = lab
+    put(root, "/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n"
+                             "svc-a:x:120:120::/:/bin/bash\nsvc-b:x:121:121::/:/bin/sh\n"
+                             "postgres:x:122:122::/:/bin/bash\ndaemon:x:1:1::/:/usr/sbin/nologin\n")
+    (root / "etc/crontab").chmod(0o666)
+    results = _audit(root, runner).check_results
+    shells = _by_subject(results, "sys.accounts.service_shells")
+    assert set(shells) == {"svc-a", "svc-b"}
+    assert shells["svc-a"].evidence == "svc-a (uid=120) has interactive shell /bin/bash"
+    cron = _by_subject(results, "sys.files.cron_permissions")
+    assert list(cron) == ["/etc/crontab"] and cron["/etc/crontab"].status == "fail"
+
+
+def test_allowlists_match_subjects_with_globs(lab, tmp_path):
+    root, runner = lab
+    put(root, "/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nsvc-a:x:120:120::/:/bin/bash\n"
+                             "svc-b:x:121:121::/:/bin/bash\nweb1:x:130:130::/:/bin/bash\n")
+    put(root, "/opt/vendor/bin/helper", "fixture", 0o4755)
+    put(root, "/opt/tools/runner", "fixture", 0o4755)
+    put(root, "/usr/bin/unexpected", "fixture", 0o4755)
+    runner.ss += ('LISTEN 0 128 [::]:8080 [::]:* users:(("app",pid=8,fd=1))\n'
+                  'LISTEN 0 128 0.0.0.0:9000 0.0.0.0:* users:(("app",pid=9,fd=1))\n')
+    suid_file = tmp_path / "suid.txt"
+    suid_file.write_text("/opt/vendor/bin/*\n", encoding="utf-8")
+    service_file = tmp_path / "services.txt"
+    service_file.write_text("svc-*\n", encoding="utf-8")
+    listener_file = tmp_path / "listeners.txt"
+    listener_file.write_text("subject:tcp:[[]::]:*\n", encoding="utf-8")
+    results = _audit(root, runner, suid_allowlist=suid_file, service_allowlist=service_file,
+                     listener_allowlist=listener_file, suid_baseline=("/opt/tools/*",),
+                     service_exceptions=("web?",)).check_results
+    assert list(_by_subject(results, "sys.files.unexpected_suid_sgid")) == ["/usr/bin/unexpected"]
+    assert [item.status for item in _by_subject(results, "sys.accounts.service_shells").values()] == ["pass"]
+    assert list(_by_subject(results, "sys.network.exposed_listeners")) == ["tcp:0.0.0.0:9000"]
+
+
+def test_suppressions_match_granular_subjects_with_globs(lab):
+    from datetime import date, timedelta
+    from cybermirror.core.suppressions import Suppression, partition_findings
+    root, runner = lab
+    runner.ss += ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("app",pid=8,fd=1))\n'
+                  'LISTEN 0 128 0.0.0.0:9000 0.0.0.0:* users:(("app",pid=9,fd=1))\n')
+    result = _audit(root, runner)
+    entry = Suppression(check_id="sys.network.exposed_listeners", subject="tcp:0.0.0.0:80*", reason="dev server",
+                        expires=date.today() + timedelta(days=30), created=date.today())
+    active, suppressed = partition_findings([f for f in result.findings if f.check_id == entry.check_id], [entry])
+    assert [item.subject for item, _ in suppressed] == ["tcp:0.0.0.0:8080"]
+    assert [item.subject for item in active] == ["tcp:0.0.0.0:9000"]
+
+
+def test_granular_fingerprints_let_diff_detect_new_and_resolved_subjects(lab, tmp_path):
+    from cybermirror.core.comparison import compare
+    from cybermirror.core.models import fingerprint
+    from cybermirror.core.storage import save_run
+    root, runner = lab
+    db = tmp_path / "history.db"
+    base_ss = runner.ss
+    runner.ss = base_ss + ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("app",pid=8,fd=1))\n'
+                           'LISTEN 0 128 0.0.0.0:9090 0.0.0.0:* users:(("app",pid=9,fd=1))\n')
+    first = _audit(root, runner)
+    listeners = [f for f in first.findings if f.check_id == "sys.network.exposed_listeners"]
+    assert len({fingerprint(f) for f in listeners}) == 2
+    save_run(first, db)
+    runner.ss = base_ss + ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("app",pid=8,fd=1))\n'
+                           'LISTEN 0 128 0.0.0.0:7070 0.0.0.0:* users:(("app",pid=7,fd=1))\n')
+    save_run(_audit(root, runner), db)
+    changes = {(c["before_check"] or c["after_check"])["subject"]: c["status"] for c in compare(db)["changes"]
+               if (c["before_check"] or c["after_check"])["check_id"] == "sys.network.exposed_listeners"}
+    assert changes == {"tcp:0.0.0.0:8080": "persistent", "tcp:0.0.0.0:9090": "resolved", "tcp:0.0.0.0:7070": "new"}
+
+    runner.disabled.add("ss")
+    save_run(_audit(root, runner), db)
+    unknown = {(c["before_check"] or c["after_check"])["subject"]: c["status"] for c in compare(db)["changes"]
+               if (c["before_check"] or c["after_check"])["check_id"] == "sys.network.exposed_listeners"}
+    assert unknown == {"tcp:0.0.0.0:8080": "unknown", "tcp:0.0.0.0:7070": "unknown"}
+
+
+def test_diff_does_not_resolve_subjects_hidden_in_overflow_summary(tmp_path):
+    from cybermirror.core.checks import check
+    from cybermirror.core.comparison import compare
+    from cybermirror.core.models import AuditResult
+    from cybermirror.core.storage import save_run
+    db = tmp_path / "history.db"
+    ident = "sys.files.world_writable_directories"
+
+    def run(subjects):
+        checks = [check("system_inspector", "localhost", ident, subject, "fail", title="t", description="d",
+                        severity="high") for subject in subjects]
+        return AuditResult(target="localhost", check_results=checks, findings=[c.finding for c in checks])
+
+    save_run(run(["/srv/a", "/srv/b"]), db)
+    save_run(run(["/srv/b", "world-writable:overflow"]), db)
+    statuses = {c["before_check"]["subject"]: c["status"] for c in compare(db)["changes"] if c["before_check"]}
+    assert statuses["/srv/a"] == "unknown" and statuses["/srv/b"] == "persistent"
+
+
+def test_cli_passes_config_baselines_to_the_system_inspector(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+    from cybermirror.cli import main as cli_main
+    captured = {}
+
+    class Recorder(SystemSecurityInspector):
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            super().__init__(**kwargs)
+
+        def scan(self, target):
+            return []
+
+    config = tmp_path / "config.toml"
+    config.write_text('suid_baseline = ["/opt/vendor/*"]\nservice_shell_exceptions = ["svc-*"]\n', encoding="utf-8")
+    config.chmod(0o600)
+    fixture = tmp_path / "root"
+    fixture.mkdir()
+    monkeypatch.setattr(cli_main, "SystemSecurityInspector", Recorder)
+    result = CliRunner().invoke(cli_main.app, ["system", "--root", str(fixture), "--config", str(config), "--quiet"])
+    assert result.exit_code == 0, result.output
+    assert captured["suid_baseline"] == ("/opt/vendor/*",)
+    assert captured["service_exceptions"] == ("svc-*",)
