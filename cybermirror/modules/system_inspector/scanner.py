@@ -56,7 +56,9 @@ class SystemSecurityInspector:
                  privileged: bool | None = None, suid_allowlist: Path | None = None,
                  max_entries: int = 2000000, max_seconds: float = 120.0,
                  service_allowlist: Path | None = None, exclude_paths: tuple[Path, ...] = (),
-                 listener_allowlist: Path | None = None) -> None:
+                 listener_allowlist: Path | None = None, suid_baseline: tuple[str, ...] = (),
+                 service_exceptions: tuple[str, ...] = (), listener_ports: tuple[int, ...] = (),
+                 listener_processes: tuple[str, ...] = ()) -> None:
         from cybermirror.core.config import SystemSettings
         self.timeout = SystemSettings(timeout_seconds=timeout).timeout_seconds
         self.root = None
@@ -76,6 +78,10 @@ class SystemSecurityInspector:
         self.suid_allowlist = suid_allowlist
         self.service_allowlist = service_allowlist
         self.listener_allowlist = listener_allowlist
+        self.suid_baseline = tuple(suid_baseline)
+        self.service_exceptions = tuple(service_exceptions)
+        self.listener_ports = tuple(listener_ports)
+        self.listener_processes = tuple(listener_processes)
         if max_entries < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:
             raise ValueError("Traversal limits must be positive and finite")
         self.max_entries = max_entries
@@ -161,5 +167,6 @@ class SystemSecurityInspector:
             results.append(check(MODULE, target, "sys.package_updates", "apt", "unknown", severity="low", confidence="medium", evidence=detail, remediation="Run sudo apt update && sudo apt upgrade after reviewing the changes.", verify="apt list --upgradable", references=("CIS Distribution Independent Linux Benchmark",), detail=detail))
         results.extend(run_checks(self, target, self.profile, self.privileged, self.suid_allowlist,
                                   self.max_entries, self.max_seconds, self.service_allowlist, self.exclude_paths,
-                                  self.listener_allowlist))
+                                  self.listener_allowlist, self.suid_baseline, self.service_exceptions,
+                                  self.listener_ports, self.listener_processes))
         return results

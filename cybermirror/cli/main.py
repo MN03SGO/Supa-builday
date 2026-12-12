@@ -429,7 +429,9 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
         inspector = SystemSecurityInspector(root=root, profile=eff_profile, suid_allowlist=suid_allowlist,
                                             service_allowlist=service_allowlist, max_entries=eff_walk_entries,
                                             max_seconds=eff_walk_seconds, exclude_paths=tuple(exclude_path or ()),
-                                            listener_allowlist=listener_allowlist)
+                                            listener_allowlist=listener_allowlist,
+                                            suid_baseline=tuple(loaded.values["suid_baseline"]),
+                                            service_exceptions=tuple(loaded.values["service_shell_exceptions"]))
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()

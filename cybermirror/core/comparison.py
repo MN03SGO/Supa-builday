@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from cybermirror.core.models import normalize_target
+from cybermirror.core.models import OVERFLOW_SUFFIX, normalize_target
 from cybermirror.core.storage import connect
 
 
@@ -77,6 +77,16 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
         first_checks, second_checks = checks(a["id"]), checks(b["id"])
         module_rows = db.execute("SELECT module, status, error FROM module_runs WHERE run_id = ?", (b["id"],)).fetchall()
         module_errors = [dict(row) for row in module_rows if row["status"] == "error"]
+        newer_by_check: dict[tuple[str, str], list[dict]] = {}
+        for item in second_checks.values():
+            newer_by_check.setdefault((item["module"], item["check_id"]), []).append(item)
+
+        def fully_covered(check):
+            """The newer run evaluated every subject of this check, so a missing subject is resolved."""
+            rows = newer_by_check.get((check["module"], check["check_id"]), [])
+            return bool(rows) and all(row["status"] != "unknown" and not row["subject"].endswith(OVERFLOW_SUFFIX)
+                                      for row in rows)
+
         changes = []
         for fp in sorted(first_checks.keys() | second_checks.keys()):
             before_check, after_check = first_checks.get(fp), second_checks.get(fp)
@@ -88,6 +98,8 @@ def compare(path: Path | None = None, older: str | None = None, newer: str | Non
             if old_status == "fail" and new_status == "fail":
                 status = "persistent"
             elif old_status == "fail" and new_status == "pass":
+                status = "resolved"
+            elif old_status == "fail" and new_status is None and fully_covered(before_check):
                 status = "resolved"
             elif old_status == "fail":
                 status = "unknown"

@@ -15,6 +15,7 @@ import subprocess
 import time
 
 from cybermirror.core.checks import check
+from cybermirror.core.models import OVERFLOW_SUFFIX
 
 MODULE = "system_inspector"
 CIS = ("CIS Distribution Independent Linux Benchmark",)
@@ -36,6 +37,7 @@ SENSITIVE_PROCESSES = frozenset({"sshd", "ssh", "sshd-session", "telnetd", "in.t
                                  "xtigervnc", "vncserver", "postgres", "postmaster", "mysqld", "mariadbd",
                                  "redis-server", "mongod"})
 MAX_EVIDENCE_ITEMS = 20
+MAX_GRANULAR_RESULTS = 200
 
 
 class Unknown(Exception):
@@ -88,7 +90,8 @@ def evaluate(rule, target, context, function):
 
 class Context:
     def __init__(self, inspector, privileged, suid_allowlist=None, max_entries=2000000, max_seconds=120.0,
-                 service_allowlist=None, exclude_paths=(), listener_allowlist=None):
+                 service_allowlist=None, exclude_paths=(), listener_allowlist=None, suid_baseline=(),
+                 service_exceptions=(), listener_ports=(), listener_processes=()):
         self.inspector = inspector
         self.privileged = privileged
         self.allowlist = suid_allowlist
@@ -97,6 +100,10 @@ class Context:
         self.service_allowlist = service_allowlist
         self.exclude_paths = exclude_paths
         self.listener_allowlist = listener_allowlist
+        self.suid_baseline = tuple(suid_baseline)
+        self.service_exceptions = tuple(service_exceptions)
+        self.listener_ports = tuple(listener_ports)
+        self.listener_processes = tuple(listener_processes)
 
     def read(self, path):
         with self.inspector._path(path).open("r", encoding="utf-8") as stream:
@@ -312,6 +319,10 @@ class Context:
                         allowlist.add(value)
             except (OSError, UnicodeError) as exc:
                 raise Unknown(f"Cannot read SUID allowlist: {exc}") from exc
+        for value in self.suid_baseline:
+            if not value.startswith("/") or ".." in Path(value).parts:
+                raise Unknown(f"Invalid path in suid_baseline: {value}")
+        allowlist = (*allowlist, *self.suid_baseline)
         try:
             with os.scandir(root) as entries:
                 libraries = sorted("/" + item.name for item in entries if item.name.startswith("lib"))
@@ -410,7 +421,7 @@ class Context:
                             if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
                                 bad_dirs.append(child)
                             state["stack"].append((child, Path(entry.path)))
-                        elif info.st_mode & (stat.S_ISUID | stat.S_ISGID) and child not in allowlist:
+                        elif info.st_mode & (stat.S_ISUID | stat.S_ISGID) and not matches_any(child, allowlist):
                             bad_suid.append(child)
             except OSError as exc:
                 incomplete.append(f"Cannot list {logical} in root {state['root']}: {exc}")
@@ -595,45 +606,6 @@ def ssh_directory(ctx):
             f"/etc/ssh mode {mode:04o}, uid {info.st_uid}")
 
 
-def ssh_keys(ctx):
-    directory = ctx.inspector._path("/etc/ssh")
-    keys = sorted(path for path in directory.iterdir() if re.fullmatch(r"ssh_host_.*_key", path.name))
-    if not keys:
-        raise Unknown("No SSH private host keys were found")
-    bad = []
-    for path in keys:
-        logical = "/etc/ssh/" + path.name
-        info = ctx.inspector._path(logical).stat()
-        mode = stat.S_IMODE(info.st_mode)
-        if not stat.S_ISREG(info.st_mode) or mode & 0o077 or info.st_uid != 0:
-            bad.append(f"{logical}: {mode:04o} uid={info.st_uid}")
-    return ("fail", offenders_evidence(bad)) if bad else ("pass", f"Inspected {len(keys)} SSH host keys; none have unsafe permissions")
-
-
-def cron_permissions(ctx):
-    paths = ("/etc/crontab", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly")
-    observed, bad = 0, []
-    for logical in paths:
-        try:
-            info = ctx.inspector._path(logical).stat()
-        except FileNotFoundError:
-            continue
-        mode = stat.S_IMODE(info.st_mode)
-        observed += 1
-        if mode & 0o022 or info.st_uid != 0:
-            bad.append(f"{logical}: {mode:04o} uid={info.st_uid}")
-        if stat.S_ISDIR(info.st_mode):
-            for child in sorted(ctx.inspector._path(logical).iterdir()):
-                item = logical + "/" + child.name
-                meta = ctx.inspector._path(item).stat()
-                observed += 1
-                if meta.st_mode & 0o022 or meta.st_uid != 0:
-                    bad.append(f"{item}: {stat.S_IMODE(meta.st_mode):04o} uid={meta.st_uid}")
-    if not observed:
-        raise Unknown("No cron files or directories were found")
-    return ("fail", offenders_evidence(bad)) if bad else ("pass", f"Inspected {observed} cron paths; none have unsafe permissions")
-
-
 ACCOUNT_RULES = (
     Rule("sys.accounts.uid_zero", "/etc/passwd", "high", "high", "Additional accounts have UID 0",
          "After reviewing its files, change each non-root account UID with usermod -u USER_UID USER.",
@@ -670,39 +642,6 @@ def empty_passwords(ctx):
         if fields[1] == "":
             empty.append(fields[0])
     return ("fail" if empty else "pass", "Accounts with empty passwords: " + (", ".join(empty) if empty else "none"))
-
-
-def service_shells(ctx):
-    try:
-        definitions = ctx.read("/etc/login.defs")
-    except FileNotFoundError:
-        minimum = 1000
-    else:
-        match = re.search(r"(?m)^\s*UID_MIN\s+(\d+)\s*(?:#.*)?$", definitions)
-        if not match:
-            raise Unknown("Cannot determine UID_MIN in /etc/login.defs")
-        minimum = int(match.group(1))
-    exceptions = DEFAULT_SERVICE_ACCOUNTS
-    if ctx.service_allowlist is not None:
-        try:
-            with Path(ctx.service_allowlist).open("r", encoding="utf-8") as stream:
-                text = stream.read(1024 * 1024 + 1)
-            if len(text) > 1024 * 1024:
-                raise Unknown("Service account allowlist is too large")
-            exceptions = set()
-            for line in text.splitlines():
-                name = line.split("#", 1)[0].strip()
-                if name:
-                    if not re.fullmatch(r"[a-z_][a-z0-9_.-]*\$?", name):
-                        raise Unknown("Invalid account in the allowlist")
-                    exceptions.add(name)
-        except (OSError, UnicodeError) as exc:
-            raise Unknown(f"Cannot read service account allowlist: {exc}") from exc
-    bad = [row[0] for row in ctx.accounts if 0 < int(row[2]) < minimum and row[0] not in exceptions
-           and row[6] not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false",
-                              "/bin/sync", "/usr/bin/sync", "/sbin/halt", "/sbin/shutdown", "")]
-    return ("fail" if bad else "pass", f"UID 1–{minimum - 1} with interactive shells: " + (", ".join(bad) if bad else "none")
-            + "; exceptions: " + (", ".join(sorted(exceptions)) or "none"))
 
 
 def sudo_nopasswd(ctx):
@@ -963,92 +902,6 @@ def _firewall_reachability(ctx):
         return FirewallPolicy("unknown"), False, f"Firewall status or rules unavailable: {exc}"
 
 
-def exposed_listeners(ctx):
-    text = ctx.command(["ss", "-tln"])
-    if not text.strip():
-        raise Unknown("ss output is empty")
-    ports, allowed_processes = set(), set()
-    if ctx.listener_allowlist is not None:
-        try:
-            with Path(ctx.listener_allowlist).open("r", encoding="utf-8") as stream:
-                allowlist = stream.read(1024 * 1024 + 1)
-            if len(allowlist) > 1024 * 1024:
-                raise Unknown("Listener allowlist is too large")
-            for number, raw in enumerate(allowlist.splitlines(), 1):
-                entry = raw.split("#", 1)[0].strip()
-                if not entry:
-                    continue
-                key, sep, value = entry.partition(":")
-                if sep and key == "port" and value.isdecimal() and 1 <= int(value) <= 65535:
-                    ports.add(int(value))
-                elif sep and key == "process" and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
-                    allowed_processes.add(value.lower())
-                else:
-                    raise Unknown(f"Invalid listener allowlist entry, line {number}")
-        except (OSError, UnicodeError) as exc:
-            raise Unknown(f"Cannot read listener allowlist: {exc}") from exc
-
-    rows = _parse_ss_listeners(text)
-    extra, missing_processes = {}, set()
-    if any(not names for _host, _port, names in rows):
-        try:
-            for host, port, names in _parse_ss_listeners(ctx.cached_command(["ss", "-tlnp"])):
-                extra.setdefault((host, port), set()).update(names)
-                if not names:
-                    missing_processes.add((host, port))
-        except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired):
-            pass  # Process details are optional when permissions or the tool do not allow them.
-    exposed = []
-    for host, port, names in rows:
-        names = names or extra.get((host, port), set())
-        if port in ports or (names and names.issubset(allowed_processes) and (host, port) not in missing_processes):
-            continue
-        display = f"[{host}]:{port}" if host == "::" else f"{host}:{port}"
-        process_text = ", ".join(sorted(names)) if names else "process unavailable"
-        if names and (host, port) in missing_processes:
-            process_text += ", other processes unavailable"
-        by_process = bool(names.intersection(SENSITIVE_PROCESSES))
-        by_port = port in SENSITIVE_PORTS or 5900 <= port <= 5999
-        exposed.append((host, display, process_text, port, by_process, by_port))
-    if not exposed:
-        return "pass", "No non-exempt exposed listeners"
-    policy, ipv6, firewall_note = _firewall_reachability(ctx)
-    state = policy.state
-    lines, sensitive, inferred, filtered = [], False, False, False
-    ipv6_unverified = False
-    for host, display, process_text, port, by_process, by_port in exposed:
-        ipv6_unverified |= state == "deny" and host != "0.0.0.0" and not ipv6
-        restricted_sources = policy.restricted.get(port, set())
-        allowed_from_any = policy.allow_all or port in policy.ports
-        scope_unknown = policy.unknown_all or port in policy.unknown_ports
-        blocked_by_default = (state == "deny" and not allowed_from_any and not scope_unknown
-                              and (host == "0.0.0.0" or ipv6))
-        if allowed_from_any:
-            sensitive |= by_process or by_port
-            inferred |= by_port and not by_process
-            lines.append(f"{display} {process_text}")
-        elif blocked_by_default and restricted_sources:
-            filtered = True
-            sources_text = ", ".join(sorted(restricted_sources))
-            lines.append(f"{display} {process_text} — restricted to {sources_text}")
-        elif blocked_by_default:
-            filtered = True
-            lines.append(f"{display} {process_text} — listening but not reachable from the network by default")
-        else:
-            sensitive |= by_process or by_port
-            inferred |= by_port and not by_process
-            note = f" — restricted to {', '.join(sorted(restricted_sources))}" if restricted_sources else ""
-            lines.append(f"{display} {process_text}{note}")
-    if state != "deny":
-        lines.append(firewall_note)
-    elif policy.warnings:
-        lines.extend(policy.warnings)
-    if ipv6_unverified:
-        lines.append("IPv6 firewall coverage could not be verified")
-    return ("fail", "Exposed listeners:\n" + "\n".join(sorted(set(lines))),
-            "medium" if filtered or inferred else "high", None, "medium" if sensitive else "low")
-
-
 def _parse_ss_listeners(output):
     rows = []
     for line in output.splitlines():
@@ -1305,61 +1158,289 @@ WALK_RULES = (
 )
 
 
-def walk_result(ctx, index):
-    suid, directories, count, incomplete = ctx.walk
-    affected = (suid, directories)[index]
-    status = "fail" if affected else ("unknown" if incomplete else "pass")
-    confidence = severity = None
-    notes = []
-    details = affected
-    if index == 0 and affected:
-        owners, complete, reason = ctx.package_owners(affected)
-        unowned = [path for path in affected if path not in owners and complete]
-        unknown = [path for path in affected if path not in owners and not complete]
-        details = [f"{path} (package: {', '.join(sorted(owners[path]))})" if path in owners
-                   else f"{path} (no owning package)" if complete else f"{path} (package origin unknown)"
-                   for path in affected]
-        if unowned:
-            severity, confidence = "high", "high"
-        elif unknown:
-            severity, confidence = "medium", "low"
-        else:
-            severity, confidence = "low", "high"
-        if unknown:
-            notes.append(reason)
-    if incomplete:
-        notes.append("Incomplete traversal: " + "; ".join(incomplete))
-    if status == "fail":
-        evidence = offenders_evidence(details)
-    elif status == "pass":
-        kind = "SUID/SGID files" if index == 0 else "world-writable directories"
-        evidence = f"Inspected {count} entries; no unsafe {kind} found"
-    else:
-        evidence = f"Inspected {count} entries; " + "; ".join(notes)
-        notes = []
-    return status, evidence, confidence, None, severity, "; ".join(notes)
-
-
 def all_rules(profile):
     rules = [*SSH_RULES, *FILE_RULES, *ACCOUNT_RULES, *NETWORK_RULES, *SYSCTL_RULES, *MOUNT_RULES, *SERVICE_RULES, *WALK_RULES]
     levels = {"basic": 0, "standard": 1, "deep": 2}
     return [rule for rule in rules if levels[rule.profile] <= levels[profile]]
 
 
+SEVERITY_ORDER = ("informational", "low", "medium", "high", "critical")
+GRANULAR_CHECK_IDS = frozenset({
+    "sys.ssh.host_key_permissions", "sys.files.cron_permissions", "sys.accounts.service_shells",
+    "sys.network.exposed_listeners", "sys.files.unexpected_suid_sgid", "sys.files.world_writable_directories",
+})
+
+
+class Inconclusive(Unknown):
+    """An unknown result whose message is already a complete explanation."""
+
+
+def matches_any(value, patterns):
+    """Allowlists and baselines match a subject exactly or with a shell-style glob."""
+    return any(fnmatchcase(value, pattern) for pattern in patterns)
+
+
+def granular_results(rule, target, offenders, noun, overflow_subject=None):
+    """Return one fail per subject, capped, plus a summary result for the rest.
+
+    offenders: list of (subject, evidence, overrides) where overrides may set severity,
+    confidence and note for that subject.
+    """
+    results = []
+    for subject, evidence, extra in offenders[:MAX_GRANULAR_RESULTS]:
+        item_rule = replace(rule, subject=subject, severity=extra.get("severity", rule.severity))
+        results.append(outcome(item_rule, target, "fail", evidence, confidence=extra.get("confidence"),
+                               note=extra.get("note", "")))
+    rest = offenders[MAX_GRANULAR_RESULTS:]
+    if rest:
+        worst = max((extra.get("severity", rule.severity) for _subject, _evidence, extra in rest),
+                    key=SEVERITY_ORDER.index)
+        evidence = (f"and {len(rest)} more {noun} beyond the {MAX_GRANULAR_RESULTS}-result limit:\n"
+                    + offenders_evidence([subject for subject, _evidence, _extra in rest]))
+        results.append(outcome(replace(rule, subject=overflow_subject or f"{rule.subject}{OVERFLOW_SUFFIX}", severity=worst),
+                               target, "fail", evidence))
+    return results
+
+
+def granular_check(rule, target, collect, noun, overflow_subject=None):
+    """collect() returns (offenders, pass_evidence) or raises Unknown."""
+    try:
+        offenders, pass_evidence = collect()
+    except Inconclusive as exc:
+        return [outcome(rule, target, "unknown", str(exc))]
+    except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        return [outcome(rule, target, "unknown", f"{type(exc).__name__}: {exc}")]
+    if not offenders:
+        return [outcome(rule, target, "pass", pass_evidence)]
+    return granular_results(rule, target, offenders, noun, overflow_subject)
+
+
+def host_key_offenders(ctx):
+    directory = ctx.inspector._path("/etc/ssh")
+    keys = sorted(path for path in directory.iterdir() if re.fullmatch(r"ssh_host_.*_key", path.name))
+    if not keys:
+        raise Unknown("No SSH private host keys were found")
+    bad = []
+    for path in keys:
+        logical = "/etc/ssh/" + path.name
+        info = ctx.inspector._path(logical).stat()
+        mode = stat.S_IMODE(info.st_mode)
+        if not stat.S_ISREG(info.st_mode) or mode & 0o077 or info.st_uid != 0:
+            bad.append((logical, f"{logical}: {mode:04o} uid={info.st_uid}", {}))
+    return bad, f"Inspected {len(keys)} SSH host keys; none have unsafe permissions"
+
+
+def cron_offenders(ctx):
+    paths = ("/etc/crontab", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly")
+    observed, bad = 0, []
+    for logical in paths:
+        try:
+            info = ctx.inspector._path(logical).stat()
+        except FileNotFoundError:
+            continue
+        mode = stat.S_IMODE(info.st_mode)
+        observed += 1
+        if mode & 0o022 or info.st_uid != 0:
+            bad.append((logical, f"{logical}: {mode:04o} uid={info.st_uid}", {}))
+        if stat.S_ISDIR(info.st_mode):
+            for child in sorted(ctx.inspector._path(logical).iterdir()):
+                item = logical + "/" + child.name
+                meta = ctx.inspector._path(item).stat()
+                observed += 1
+                if meta.st_mode & 0o022 or meta.st_uid != 0:
+                    bad.append((item, f"{item}: {stat.S_IMODE(meta.st_mode):04o} uid={meta.st_uid}", {}))
+    if not observed:
+        raise Unknown("No cron files or directories were found")
+    return bad, f"Inspected {observed} cron paths; none have unsafe permissions"
+
+
+NON_INTERACTIVE_SHELLS = frozenset({"/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false",
+                                    "/bin/sync", "/usr/bin/sync", "/sbin/halt", "/sbin/shutdown", ""})
+ACCOUNT_PATTERN = re.compile(r"[A-Za-z0-9_.*?\[\]!-]+\$?")
+
+
+def service_shell_offenders(ctx):
+    try:
+        definitions = ctx.read("/etc/login.defs")
+    except FileNotFoundError:
+        minimum = 1000
+    else:
+        match = re.search(r"(?m)^\s*UID_MIN\s+(\d+)\s*(?:#.*)?$", definitions)
+        if not match:
+            raise Unknown("Cannot determine UID_MIN in /etc/login.defs")
+        minimum = int(match.group(1))
+    exceptions = set(DEFAULT_SERVICE_ACCOUNTS)
+    if ctx.service_allowlist is not None:
+        try:
+            with Path(ctx.service_allowlist).open("r", encoding="utf-8") as stream:
+                text = stream.read(1024 * 1024 + 1)
+            if len(text) > 1024 * 1024:
+                raise Unknown("Service account allowlist is too large")
+            exceptions = set()
+            for line in text.splitlines():
+                name = line.split("#", 1)[0].strip()
+                if name:
+                    if not ACCOUNT_PATTERN.fullmatch(name):
+                        raise Unknown("Invalid account in the allowlist")
+                    exceptions.add(name)
+        except (OSError, UnicodeError) as exc:
+            raise Unknown(f"Cannot read service account allowlist: {exc}") from exc
+    for name in ctx.service_exceptions:
+        if not ACCOUNT_PATTERN.fullmatch(name):
+            raise Unknown(f"Invalid account in service_shell_exceptions: {name}")
+        exceptions.add(name)
+    bad = [(row[0], f"{row[0]} (uid={row[2]}) has interactive shell {row[6]}", {})
+           for row in ctx.accounts
+           if 0 < int(row[2]) < minimum and not matches_any(row[0], exceptions) and row[6] not in NON_INTERACTIVE_SHELLS]
+    return bad, (f"UID 1–{minimum - 1} with interactive shells: none; exceptions: "
+                 + (", ".join(sorted(exceptions)) or "none"))
+
+
+def listener_allowlist(ctx):
+    """Return (ports, processes, subject patterns) from the allowlist file and configuration."""
+    ports, processes, subjects = set(ctx.listener_ports), {name.lower() for name in ctx.listener_processes}, set()
+    if ctx.listener_allowlist is None:
+        return ports, processes, subjects
+    try:
+        with Path(ctx.listener_allowlist).open("r", encoding="utf-8") as stream:
+            text = stream.read(1024 * 1024 + 1)
+    except (OSError, UnicodeError) as exc:
+        raise Unknown(f"Cannot read listener allowlist: {exc}") from exc
+    if len(text) > 1024 * 1024:
+        raise Unknown("Listener allowlist is too large")
+    for number, raw in enumerate(text.splitlines(), 1):
+        entry = raw.split("#", 1)[0].strip()
+        if not entry:
+            continue
+        key, sep, value = entry.partition(":")
+        if sep and key == "port" and value.isdecimal() and 1 <= int(value) <= 65535:
+            ports.add(int(value))
+        elif sep and key == "process" and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
+            processes.add(value.lower())
+        elif sep and key == "subject" and re.fullmatch(r"\S{1,256}", value):
+            subjects.add(value)
+        else:
+            raise Unknown(f"Invalid listener allowlist entry, line {number}")
+    return ports, processes, subjects
+
+
+def listener_offenders(ctx):
+    text = ctx.command(["ss", "-tln"])
+    if not text.strip():
+        raise Unknown("ss output is empty")
+    ports, allowed_processes, allowed_subjects = listener_allowlist(ctx)
+    rows = _parse_ss_listeners(text)
+    extra, missing_processes = {}, set()
+    if any(not names for _host, _port, names in rows):
+        try:
+            for host, port, names in _parse_ss_listeners(ctx.cached_command(["ss", "-tlnp"])):
+                extra.setdefault((host, port), set()).update(names)
+                if not names:
+                    missing_processes.add((host, port))
+        except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired):
+            pass  # Process details are optional when permissions or the tool do not allow them.
+    exposed, seen = [], set()
+    for host, port, names in rows:
+        names = names or extra.get((host, port), set())
+        display = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        subject = f"tcp:{display}"
+        if (port in ports or matches_any(subject, allowed_subjects)
+                or (names and names.issubset(allowed_processes) and (host, port) not in missing_processes)):
+            continue
+        if subject in seen:
+            continue
+        seen.add(subject)
+        process_text = ", ".join(sorted(names)) if names else "process unavailable"
+        if names and (host, port) in missing_processes:
+            process_text += ", other processes unavailable"
+        by_process = bool(names.intersection(SENSITIVE_PROCESSES))
+        by_port = port in SENSITIVE_PORTS or 5900 <= port <= 5999
+        exposed.append((host, port, subject, f"{display} {process_text}", by_process, by_port))
+    if not exposed:
+        return [], "No non-exempt exposed listeners"
+    policy, ipv6, firewall_note = _firewall_reachability(ctx)
+    offenders = []
+    for host, port, subject, line, by_process, by_port in exposed:
+        restricted = policy.restricted.get(port, set())
+        allowed_from_any = policy.allow_all or port in policy.ports
+        scope_unknown = policy.unknown_all or port in policy.unknown_ports
+        blocked = (policy.state == "deny" and not allowed_from_any and not scope_unknown
+                   and (host == "0.0.0.0" or ipv6))
+        if blocked and restricted:
+            evidence, severity, confidence = f"{line} — restricted to {', '.join(sorted(restricted))}", "low", "high"
+        elif blocked:
+            evidence, severity, confidence = f"{line} — listening but not reachable from the network by default", "low", "high"
+        else:
+            note = f" — restricted to {', '.join(sorted(restricted))}" if restricted and not allowed_from_any else ""
+            evidence = line + note
+            severity = "medium" if by_process or by_port else "low"
+            confidence = "medium" if by_port and not by_process else "high"
+        notes = []
+        if policy.state != "deny":
+            notes.append(firewall_note)
+        elif policy.warnings:
+            notes.extend(policy.warnings)
+        if policy.state == "deny" and host != "0.0.0.0" and not ipv6:
+            notes.append("IPv6 firewall coverage could not be verified")
+        offenders.append((subject, evidence, {"severity": severity, "confidence": confidence, "note": "; ".join(notes)}))
+    return offenders, "No non-exempt exposed listeners"
+
+
+def walk_offenders(ctx, index):
+    suid, directories, count, incomplete = ctx.walk
+    affected = (suid, directories)[index]
+    kind = "SUID/SGID files" if index == 0 else "world-writable directories"
+    traversal_note = "Incomplete traversal: " + "; ".join(incomplete) if incomplete else ""
+    if not affected:
+        if incomplete:
+            raise Inconclusive(f"Inspected {count} entries; {traversal_note}")
+        return [], f"Inspected {count} entries; no unsafe {kind} found"
+    owners, complete, reason = ctx.package_owners(affected) if index == 0 else ({}, True, "")
+    offenders = []
+    for path in affected:
+        notes = [traversal_note] if traversal_note else []
+        extra = {}
+        if index == 0:
+            if path in owners:
+                detail = f"{path} (package: {', '.join(sorted(owners[path]))})"
+                extra = {"severity": "low", "confidence": "high"}
+            elif complete:
+                detail = f"{path} (no owning package)"
+                extra = {"severity": "high", "confidence": "high"}
+            else:
+                detail = f"{path} (package origin unknown)"
+                extra = {"severity": "medium", "confidence": "low"}
+                if reason:
+                    notes.insert(0, reason)
+        else:
+            detail = path
+        extra["note"] = "; ".join(notes)
+        offenders.append((path, detail, extra))
+    return offenders, ""
+
+
 def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_entries=2000000, max_seconds=120.0,
-               service_allowlist=None, exclude_paths=(), listener_allowlist=None):
-    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist, exclude_paths, listener_allowlist)
+               service_allowlist=None, exclude_paths=(), listener_allowlist=None, suid_baseline=(),
+               service_exceptions=(), listener_ports=(), listener_processes=()):
+    ctx = Context(inspector, privileged, suid_allowlist, max_entries, max_seconds, service_allowlist, exclude_paths,
+                  listener_allowlist, suid_baseline, service_exceptions, listener_ports, listener_processes)
     results = ssh_results(ctx, target)
-    results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(FILE_RULES[:2], (lambda: ssh_directory(ctx), lambda: ssh_keys(ctx))))
-    results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(ACCOUNT_RULES,
-                   (lambda: uid_zero(ctx), lambda: empty_passwords(ctx), lambda: service_shells(ctx), lambda: sudo_nopasswd(ctx))))
+    results.append(evaluate(FILE_RULES[0], target, ctx, lambda: ssh_directory(ctx)))
+    results.extend(granular_check(FILE_RULES[1], target, lambda: host_key_offenders(ctx), "SSH host keys"))
+    results.append(evaluate(ACCOUNT_RULES[0], target, ctx, lambda: uid_zero(ctx)))
+    results.append(evaluate(ACCOUNT_RULES[1], target, ctx, lambda: empty_passwords(ctx)))
+    results.extend(granular_check(ACCOUNT_RULES[2], target, lambda: service_shell_offenders(ctx),
+                                  "service accounts with interactive shells"))
+    results.append(evaluate(ACCOUNT_RULES[3], target, ctx, lambda: sudo_nopasswd(ctx)))
     results.extend(evaluate(rule, target, ctx, lambda key=key: sysctl_value(ctx, key)) for rule, key in zip(SYSCTL_RULES, SYSCTL_KEYS))
     if profile in ("standard", "deep"):
-        results.append(evaluate(FILE_RULES[2], target, ctx, lambda: cron_permissions(ctx)))
-        results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(NETWORK_RULES, (lambda: exposed_listeners(ctx), lambda: firewall(ctx))))
+        results.extend(granular_check(FILE_RULES[2], target, lambda: cron_offenders(ctx), "unsafe cron paths"))
+        results.extend(granular_check(NETWORK_RULES[0], target, lambda: listener_offenders(ctx), "exposed listeners",
+                                      overflow_subject=f"tcp{OVERFLOW_SUFFIX}"))
+        results.append(evaluate(NETWORK_RULES[1], target, ctx, lambda: firewall(ctx)))
         results.extend(evaluate(rule, target, ctx, lambda path=rule.subject: mount_options(ctx, path)) for rule in MOUNT_RULES)
         results.extend(evaluate(rule, target, ctx, fn) for rule, fn in zip(SERVICE_RULES,
                        (lambda: mac_enforcement(ctx), lambda: auditd(ctx), lambda: automatic_updates(ctx))))
-    if profile in ("standard", "deep"):
-        results.extend(evaluate(rule, target, ctx, lambda index=index: walk_result(ctx, index)) for index, rule in enumerate(WALK_RULES))
+        for index, (rule, noun) in enumerate(zip(WALK_RULES, ("SUID/SGID files", "world-writable directories"))):
+            results.extend(granular_check(rule, target, lambda index=index: walk_offenders(ctx, index), noun))
     return results
