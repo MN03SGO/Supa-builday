@@ -60,10 +60,16 @@ def test_invalid_urls(url):
 
 
 def test_headers_and_csp_frame_ancestors():
-    headers = httpx.Headers({"Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Strict-Transport-Security": "max-age=31536000"})
+    headers = httpx.Headers({
+        "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+        "Permissions-Policy": "camera=(), microphone=()",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    })
     assert all(item.status == "pass" for item in inspect_headers("https://example.test/", headers))
     missing = inspect_headers("https://example.test/", httpx.Headers({"Content-Security-Policy": "default-src 'none'"}))
-    assert any(f.finding and f.finding.title == "Missing framing protection" for f in missing)
+    assert any(f.finding and f.check_id == "web.framing_missing" for f in missing)
     assert all(not f.finding or f.finding.severity != "critical" for f in missing)
 
 
