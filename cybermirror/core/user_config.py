@@ -8,6 +8,7 @@ import tomllib
 from typing import Any
 
 VALID_PROFILES = ("basic", "standard", "deep")
+HSTS_MAX_AGE_FLOOR = 15552000
 VALID_SEVERITIES = ("informational", "low", "medium", "high", "critical")
 
 ALLOWED_KEYS: dict[str, str] = {
@@ -24,6 +25,7 @@ ALLOWED_KEYS: dict[str, str] = {
     "walk_max_seconds": "float",
     "cert_warn_days": "int",
     "cert_critical_days": "int",
+    "hsts_min_max_age": "int",
 }
 
 DEFAULTS: dict[str, Any] = {
@@ -40,6 +42,7 @@ DEFAULTS: dict[str, Any] = {
     "walk_max_seconds": 120.0,
     "cert_warn_days": 14,
     "cert_critical_days": 7,
+    "hsts_min_max_age": 31536000,
 }
 
 ENV_MAP: dict[str, str] = {
@@ -203,6 +206,10 @@ def load_user_config(path: Path | None = None, cli_overrides: dict[str, Any] | N
                 values[key] = val
                 sources[key] = "cli"
 
+    if values["hsts_min_max_age"] < HSTS_MAX_AGE_FLOOR:
+        raise UserConfigError(
+            f"Invalid value for 'hsts_min_max_age' in {cfg_path}: must be at least {HSTS_MAX_AGE_FLOOR} (180 days)"
+        )
     if values["cert_critical_days"] > values["cert_warn_days"]:
         raise UserConfigError(
             f"Invalid certificate thresholds in {cfg_path}: cert_critical_days ({values['cert_critical_days']}) "

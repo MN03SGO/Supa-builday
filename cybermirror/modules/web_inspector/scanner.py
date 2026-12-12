@@ -25,6 +25,7 @@ MAX_REDIRECTS = 5
 MAX_EVIDENCE_VALUE = 120
 MAX_EVIDENCE_CHARS = 600
 MIN_HSTS_MAX_AGE = 31536000
+HSTS_MAX_AGE_FLOOR = 15552000  # Lowest configurable threshold (180 days).
 CRAWL_DEFAULT_MAX_DEPTH = 2
 CRAWL_DEFAULT_MAX_REQUESTS = 10
 CRAWL_MIN_DELAY_SECONDS = 0.25
@@ -186,7 +187,8 @@ def _parse_csp(value: str) -> dict[str, list[str]]:
     return directives
 
 
-def _evaluate_hsts(target: str, headers: httpx.Headers | None, response_url: str | None = None) -> CheckResult:
+def _evaluate_hsts(target: str, headers: httpx.Headers | None, response_url: str | None = None,
+                   min_max_age: int = MIN_HSTS_MAX_AGE) -> CheckResult:
     verify = f"curl -sI {target} | grep -i strict-transport-security"
     if urlsplit(response_url or target).scheme != "https":
         return check(MODULE, target, "web.strict_transport_security_missing", "strict-transport-security", "unknown",
@@ -205,25 +207,28 @@ def _evaluate_hsts(target: str, headers: httpx.Headers | None, response_url: str
                      evidence="Strict-Transport-Security absent or empty",
                      remediation="Start with Strict-Transport-Security: max-age=300 and increase gradually to 31536000; add includeSubDomains only after confirming every subdomain supports HTTPS.",
                      verify=verify, references=HSTS_REFS)
-    issues = []
     max_age_match = re.search(r"(?i)(?:^|;)\s*max-age\s*=\s*(\d+)(?:\s*;|$)", raw)
+    issue = None
     if not max_age_match:
-        issues.append("missing or invalid max-age")
-    elif int(max_age_match.group(1)) < MIN_HSTS_MAX_AGE:
-        issues.append(f"max-age={max_age_match.group(1)} is below {MIN_HSTS_MAX_AGE}")
+        issue = "missing or invalid max-age"
+    elif int(max_age_match.group(1)) < min_max_age:
+        issue = f"max-age={max_age_match.group(1)} is below {min_max_age}"
+    note = ""
     if not re.search(r"(?i)(?:^|;)\s*includeSubDomains(?:\s*;|$)", raw):
-        issues.append("missing includeSubDomains")
-    if issues:
+        # Not a failure: includeSubDomains breaks subdomains that do not support HTTPS.
+        note = "Note: includeSubDomains is not set; add it only after confirming every subdomain supports HTTPS"
+    if issue:
         return check(MODULE, target, "web.strict_transport_security_missing", "strict-transport-security", "fail",
                      title="Weak or missing HSTS",
-                     description="Strict-Transport-Security does not meet the minimum hardened policy.",
+                     description="Strict-Transport-Security does not meet the minimum max-age.",
                      severity="medium", confidence="high",
-                     evidence=f"Value: {_safe_clip(raw)} ({', '.join(issues)})",
-                     remediation="Start with Strict-Transport-Security: max-age=300 and increase gradually to 31536000; add includeSubDomains only after confirming every subdomain supports HTTPS.",
+                     evidence=f"Value: {_safe_clip(raw)} ({issue})" + (f"\n{note}" if note else ""),
+                     remediation=f"Start with Strict-Transport-Security: max-age=300 and increase gradually to at least {min_max_age}; add includeSubDomains only after confirming every subdomain supports HTTPS.",
                      verify=verify, references=HSTS_REFS)
+    evidence = f"HSTS policy valid: {_safe_clip(raw)}" + (f"\n{note}" if note else "")
     return check(MODULE, target, "web.strict_transport_security_missing", "strict-transport-security", "pass",
                  title="Weak or missing HSTS", severity="medium", confidence="high",
-                 detail=f"HSTS policy valid: {_safe_clip(raw)}", verify=verify, references=HSTS_REFS)
+                 evidence=evidence, detail=evidence, verify=verify, references=HSTS_REFS)
 
 
 def _evaluate_csp(target: str, headers: httpx.Headers | None) -> CheckResult:
@@ -525,7 +530,8 @@ def _evaluate_disclosure(target: str, headers: httpx.Headers | None) -> CheckRes
 
 def inspect_headers(target: str, headers: httpx.Headers | None, *, status_code: int | None = None,
                     follow_redirects: bool = False, response_url: str | None = None,
-                    unavailable_detail: str | None = None) -> list[CheckResult]:
+                    unavailable_detail: str | None = None,
+                    hsts_min_max_age: int = MIN_HSTS_MAX_AGE) -> list[CheckResult]:
     """Evaluate the final response; a 3xx (unfollowed or a stopped chain) skips page-level checks."""
     del follow_redirects  # A followed chain never ends on a 3xx unless it was stopped.
     if headers is None and unavailable_detail:
@@ -540,7 +546,7 @@ def inspect_headers(target: str, headers: httpx.Headers | None, *, status_code: 
                          detail="redirect response", verify=verify, references=refs)
 
         results = [
-            _evaluate_hsts(target, headers, hsts_url),
+            _evaluate_hsts(target, headers, hsts_url, hsts_min_max_age),
             redirect_unknown("web.content_security_policy_missing", "content-security-policy",
                              "Weak or missing Content-Security-Policy", "medium",
                              f"curl -sI {target} | grep -i content-security-policy", CSP_REFS),
@@ -561,7 +567,7 @@ def inspect_headers(target: str, headers: httpx.Headers | None, *, status_code: 
         ]
         return results
     results = [
-        _evaluate_hsts(target, headers, hsts_url),
+        _evaluate_hsts(target, headers, hsts_url, hsts_min_max_age),
         _evaluate_csp(target, headers),
         _evaluate_permissions_policy(target, headers),
         _evaluate_referrer_policy(target, headers),
@@ -871,6 +877,7 @@ class WebSecurityInspector:
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         cert_warn_days: int = 14,
         cert_critical_days: int = 7,
+        hsts_min_max_age: int = MIN_HSTS_MAX_AGE,
     ) -> None:
         from cybermirror.core.config import WebSettings
         self.timeout = WebSettings(timeout_seconds=timeout).timeout_seconds
@@ -890,6 +897,9 @@ class WebSecurityInspector:
         self.max_response_bytes = max_response_bytes
         self.cert_warn_days = cert_warn_days
         self.cert_critical_days = cert_critical_days
+        if hsts_min_max_age < HSTS_MAX_AGE_FLOOR:
+            raise ValueError(f"hsts_min_max_age must be at least {HSTS_MAX_AGE_FLOOR}")
+        self.hsts_min_max_age = hsts_min_max_age
 
     def _http_timeout(self) -> httpx.Timeout:
         return httpx.Timeout(connect=self.timeout, read=self.timeout, write=self.timeout, pool=self.timeout)
@@ -1053,7 +1063,8 @@ class WebSecurityInspector:
                 if redirect_check is not None:
                     results.append(redirect_check)
                 results.extend(inspect_headers(target, final_response_headers, status_code=final_status,
-                                               response_url=current_url, unavailable_detail=final_unavailable))
+                                               response_url=current_url, unavailable_detail=final_unavailable,
+                                               hsts_min_max_age=self.hsts_min_max_age))
 
                 if self.crawl and final_response_headers is not None:
                     results.append(_crawl_same_origin(
