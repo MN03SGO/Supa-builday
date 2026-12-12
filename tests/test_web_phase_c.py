@@ -485,3 +485,24 @@ def test_unfollowed_redirect_skips_headers_and_permanent_https_lowers_severity()
         server.shutdown()
         server.server_close()
 
+
+def test_safe_remediations_and_elementwise_cookie_truncation():
+    headers = httpx.Headers([
+        ("Set-Cookie", f"cookie_{i}=secret{i}; Path=/") for i in range(8)
+    ])
+    checks = _by_id(inspect_headers("https://127.0.0.1/", headers))
+    cookie_check = checks["web.cookies_insecure"]
+    assert cookie_check.status == "fail"
+    assert "and 3 more" in cookie_check.finding.evidence
+    assert "cookie_4:" in cookie_check.finding.evidence
+    assert "cookie_5:" not in cookie_check.finding.evidence
+    assert "secret0" not in cookie_check.finding.evidence
+
+    cache_check = checks["web.cookies_cache_control"]
+    assert cache_check.status == "fail"
+    assert cache_check.finding.severity.value == "low"
+    assert "no-store only on authenticated/session responses" in cache_check.finding.remediation
+
+    assert "max-age=300" in checks["web.strict_transport_security_missing"].finding.remediation
+    assert "Report-Only" in checks["web.content_security_policy_missing"].finding.remediation
+
