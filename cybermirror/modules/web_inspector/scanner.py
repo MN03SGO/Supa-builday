@@ -499,7 +499,40 @@ def _evaluate_disclosure(target: str, headers: httpx.Headers | None) -> CheckRes
                  verify=verify, references=DISCLOSURE_REFS)
 
 
-def inspect_headers(target: str, headers: httpx.Headers | None) -> list[CheckResult]:
+def inspect_headers(target: str, headers: httpx.Headers | None, *, status_code: int | None = None,
+                    follow_redirects: bool = False) -> list[CheckResult]:
+    is_unfollowed_redirect = (
+        headers is not None
+        and not follow_redirects
+        and status_code in (301, 302, 303, 307, 308)
+    )
+    if is_unfollowed_redirect:
+        def redirect_unknown(ident, subject, title, severity, verify, refs):
+            return check(MODULE, target, ident, subject, "unknown", title=title,
+                         severity=severity, confidence="high",
+                         detail="redirect response", verify=verify, references=refs)
+
+        results = [
+            _evaluate_hsts(target, headers),
+            redirect_unknown("web.content_security_policy_missing", "content-security-policy",
+                             "Weak or missing Content-Security-Policy", "medium",
+                             f"curl -sI {target} | grep -i content-security-policy", CSP_REFS),
+            redirect_unknown("web.permissions_policy_missing", "permissions-policy",
+                             "Weak or missing Permissions-Policy", "low",
+                             f"curl -sI {target} | grep -i permissions-policy", PERMISSIONS_REFS),
+            _evaluate_referrer_policy(target, headers),
+            _evaluate_xcto(target, headers),
+            redirect_unknown("web.framing_missing", "framing",
+                             "Weak or missing framing protection", "medium",
+                             f"curl -sI {target} | grep -iE 'x-frame-options|content-security-policy'", FRAMING_REFS),
+            _evaluate_cookies(target, headers)[0],
+            redirect_unknown("web.cookies_cache_control", "cache-control",
+                             "Missing Cache-Control on Set-Cookie response", "low",
+                             f"curl -sI {target} | grep -iE 'set-cookie|cache-control'", CACHE_REFS),
+            _evaluate_cors(target, headers),
+            _evaluate_disclosure(target, headers),
+        ]
+        return results
     results = [
         _evaluate_hsts(target, headers),
         _evaluate_csp(target, headers),
@@ -807,19 +840,13 @@ class WebSecurityInspector:
         target = validate_url(target)
         is_http = urlsplit(target).scheme == "http"
         is_deep = self.profile == "deep"
-        results: list[CheckResult | ModuleIssue] = [
-            check(MODULE, target, "web.http_unencrypted", "scheme", "fail" if is_http else "pass",
-                  title="HTTP is not encrypted",
-                  description="The requested URL uses HTTP, so traffic can be read or modified in transit.",
-                  severity="medium", confidence="high",
-                  evidence="Scheme: http",
-                  remediation="Serve the application over HTTPS and redirect HTTP requests to HTTPS.",
-                  verify=f"curl -sI {target}", references=HTTP_REFS)
-        ]
+        results: list[CheckResult | ModuleIssue] = []
         if not is_http:
             results.extend(inspect_tls(target, self.timeout, deep=is_deep))
 
         current_url = target
+        redirect_chain: list[str] = [target]
+        permanent_https_redirect = False
         final_response_headers: httpx.Headers | None = None
         final_status: int | None = None
         final_http_version: str | None = None
@@ -898,16 +925,31 @@ class WebSecurityInspector:
                             )
                             break
                         visited.add(next_url)
+                        redirect_chain.append(next_url)
+                        was_permanent = response.status_code in (301, 308)
                         current_url = next_url
                         hops += 1
                         if urlsplit(current_url).scheme == "https" and is_http:
+                            permanent_https_redirect = was_permanent
                             redirect_check = check(
                                 MODULE, target, "web.http_to_https_redirect", "redirect", "pass",
                                 title="HTTP does not redirect to HTTPS", severity="medium", confidence="high",
-                                detail=f"Redirected to HTTPS in {hops} hop(s)",
+                                detail=f"Redirected to HTTPS in {hops} hop(s): {' -> '.join(_safe_clip(u, 80) for u in redirect_chain)}",
                                 verify=f"curl -sIL --max-redirs 5 {target}", references=REDIRECT_REFS,
                             )
                             break
+
+                http_sev = "low" if (is_http and permanent_https_redirect) else "medium"
+                http_ev = "redirects to HTTPS" if (is_http and permanent_https_redirect) else "Scheme: http"
+                results.insert(0, check(
+                    MODULE, target, "web.http_unencrypted", "scheme", "fail" if is_http else "pass",
+                    title="HTTP is not encrypted",
+                    description="The requested URL uses HTTP, so traffic can be read or modified in transit.",
+                    severity=http_sev, confidence="high",
+                    evidence=http_ev,
+                    remediation="Serve the application over HTTPS and redirect HTTP requests to HTTPS.",
+                    verify=f"curl -sI {target}", references=HTTP_REFS,
+                ))
 
                 if is_http and self.follow_redirects and redirect_check is None:
                     redirect_check = check(
@@ -921,6 +963,8 @@ class WebSecurityInspector:
                     )
 
                 detail = f"Status: {final_status}; HTTP version: {final_http_version}"
+                if len(redirect_chain) > 1:
+                    detail += f"; final URL: {_safe_clip(current_url, 120)}; chain: {' -> '.join(_safe_clip(u, 80) for u in redirect_chain)}"
                 if final_truncated:
                     detail += f"; response truncated at {self.max_response_bytes} bytes"
                 results.append(check(MODULE, target, "web.http_response", "response", "pass",
@@ -928,7 +972,8 @@ class WebSecurityInspector:
                 if redirect_check is not None:
                     results.append(redirect_check)
                 header_target = target
-                results.extend(inspect_headers(header_target, final_response_headers))
+                results.extend(inspect_headers(header_target, final_response_headers,
+                                               status_code=final_status, follow_redirects=self.follow_redirects))
 
                 if self.crawl:
                     results.append(_crawl_same_origin(
@@ -943,6 +988,15 @@ class WebSecurityInspector:
                     ))
         except httpx.HTTPError as exc:
             request_failed = True
+            results.insert(0, check(
+                MODULE, target, "web.http_unencrypted", "scheme", "fail" if is_http else "pass",
+                title="HTTP is not encrypted",
+                description="The requested URL uses HTTP, so traffic can be read or modified in transit.",
+                severity="medium", confidence="high",
+                evidence="Scheme: http",
+                remediation="Serve the application over HTTPS and redirect HTTP requests to HTTPS.",
+                verify=f"curl -sI {target}", references=HTTP_REFS,
+            ))
             detail = f"HTTP request failed ({type(exc).__name__}); header checks were skipped"
             results.append(ModuleIssue(message=detail))
             results.append(check(MODULE, target, "web.http_response", "response", "unknown",
