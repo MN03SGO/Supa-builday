@@ -27,6 +27,7 @@ from cybermirror.core.suppressions import (
     partition_findings,
     save_suppressions,
     validate_entry,
+    writable_warning,
 )
 from cybermirror.core.user_config import UserConfigError, load_user_config
 from cybermirror.modules.catalog import BUILTIN_MODULES
@@ -119,6 +120,9 @@ def suppress_list(
     except SuppressionError as exc:
         typer.echo(f"Suppression error: {exc}", err=True)
         raise typer.Exit(2) from exc
+    warning = writable_warning(path) if path.exists() else None
+    if warning:
+        typer.echo(warning, err=True)
     if not entries:
         typer.echo(f"No suppressions in {path}")
         return

@@ -86,7 +86,8 @@ def _check_world_writable(path: Path) -> str | None:
     except OSError:
         return None
     if mode & (stat.S_IWGRP | stat.S_IWOTH):
-        return f"Warning: config file is group- or world-writable ({oct(stat.S_IMODE(mode))}): {path}"
+        return (f"Warning: config file is group- or world-writable ({oct(stat.S_IMODE(mode))}); "
+                f"other users could change scan settings: {path}; run chmod go-w {path}")
     return None
 
 
