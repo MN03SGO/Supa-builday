@@ -106,3 +106,10 @@ def test_issue_and_pr_templates_and_contributing_contract_exist():
     for term in ("check_id", "severity", "confidence", "evidence", "remediation", "verify", "references",
                  "un `CheckResult` por sujeto", "`pass`, `fail` y `unknown`"):
         assert term in contributing, term
+
+
+def test_runtime_does_not_depend_on_yaml():
+    dependencies = _pyproject()["project"]["dependencies"]
+    assert not any(dep.lower().startswith("pyyaml") for dep in dependencies)
+    for path in (ROOT / "cybermirror").rglob("*.py"):
+        assert not re.search(r"^\s*(import yaml|from yaml)", path.read_text(encoding="utf-8"), re.M), path

@@ -31,4 +31,4 @@ CyberMirror es una CLI Python para Linux sin servicios externos. El núcleo regi
 - No se ejecuta código ni configuración externos de forma dinámica. Los importadores y plugins son propuestas del [roadmap](../ROADMAP.md).
 - Las cadenas que ve el usuario están en inglés; la documentación está en español, con un README también en inglés.
 
-`core/config.py` contiene ajustes validados de tiempos de espera que usan los inspectores, pero aún no se exponen en `config.toml`.
+`core/config.py` contiene los ajustes validados de tiempos de espera que usan los inspectores; aún no se exponen en `config.toml`.

@@ -6,6 +6,10 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Unreleased]
 
+### Eliminado
+
+- El cargador de configuración YAML de `core/config.py`, que no se usaba, y la dependencia de ejecución `PyYAML` (queda solo en `[dev]` para los tests).
+
 ### Cambiado
 
 - La CI fija `actions/checkout` (v7.0.1) y `actions/setup-python` (v7.1.0) por SHA de commit completo y Dependabot mantiene al día las acciones y las dependencias pip.
