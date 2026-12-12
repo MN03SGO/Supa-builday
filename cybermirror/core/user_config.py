@@ -22,6 +22,8 @@ ALLOWED_KEYS: dict[str, str] = {
     "walk_pruned_names": "list_str",
     "walk_max_entries": "int",
     "walk_max_seconds": "float",
+    "cert_warn_days": "int",
+    "cert_critical_days": "int",
 }
 
 DEFAULTS: dict[str, Any] = {
@@ -36,6 +38,8 @@ DEFAULTS: dict[str, Any] = {
     "walk_pruned_names": [],
     "walk_max_entries": 2000000,
     "walk_max_seconds": 120.0,
+    "cert_warn_days": 14,
+    "cert_critical_days": 7,
 }
 
 ENV_MAP: dict[str, str] = {
@@ -175,3 +179,4 @@ def load_user_config(path: Path | None = None, cli_overrides: dict[str, Any] | N
                 sources[key] = "cli"
 
     return LoadedConfig(path=cfg_path, values=values, sources=sources, warnings=warnings)
+

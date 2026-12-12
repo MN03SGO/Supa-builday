@@ -597,7 +597,17 @@ def _probe_legacy_tls(target: str, timeout: float) -> CheckResult:
                  detail="TLS 1.0 and TLS 1.1 were rejected", verify=verify, references=TLS_REFS)
 
 
-def inspect_tls(target: str, timeout: float = TIMEOUT, deep: bool = False) -> list[CheckResult]:
+def _format_issuer(cert: dict) -> str:
+    parts = []
+    for rdn in cert.get("issuer", ()):
+        for key, value in rdn:
+            if key in ("commonName", "organizationName") and value:
+                parts.append(f"{'CN' if key == 'commonName' else 'O'}={_safe_clip(str(value), 40)}")
+    return ", ".join(parts) if parts else "unknown"
+
+
+def inspect_tls(target: str, timeout: float = TIMEOUT, deep: bool = False,
+                warn_days: int = 14, critical_days: int = 7) -> list[CheckResult]:
     parts = urlsplit(target)
     host = parts.hostname or ""
     port = parts.port or 443
@@ -612,17 +622,18 @@ def inspect_tls(target: str, timeout: float = TIMEOUT, deep: bool = False) -> li
                 version = tls.version() or "unknown"
                 cipher_info = tls.cipher()
         cipher_name = cipher_info[0] if cipher_info else "unknown"
+        issuer_text = _format_issuer(cert)
         expires = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), timezone.utc)
         remaining = (expires - datetime.now(timezone.utc)).total_seconds() / 86400
-        if remaining < 7:
+        if remaining < critical_days:
             exp_status, exp_severity = "fail", "high"
-            exp_desc = "The verified TLS certificate is expired or expires in less than 7 days."
-        elif remaining < 30:
-            exp_status, exp_severity = "fail", "medium"
-            exp_desc = "The verified TLS certificate expires in less than 30 days."
+            exp_desc = f"The verified TLS certificate is expired or expires in less than {critical_days} days."
+        elif remaining < warn_days:
+            exp_status, exp_severity = "fail", "low"
+            exp_desc = f"The verified TLS certificate expires in less than {warn_days} days."
         else:
-            exp_status, exp_severity = "pass", "medium"
-            exp_desc = "The verified TLS certificate expires in 30 days or more."
+            exp_status, exp_severity = "pass", "low"
+            exp_desc = f"The verified TLS certificate expires in {warn_days} days or more."
 
         version_ok = version in ("TLSv1.2", "TLSv1.3")
         cipher_upper = cipher_name.upper()
@@ -631,11 +642,12 @@ def inspect_tls(target: str, timeout: float = TIMEOUT, deep: bool = False) -> li
         results = [
             check(MODULE, target, "web.tls_invalid", "certificate", "pass",
                   title="TLS certificate verification failed", severity="high", confidence="high",
-                  detail="Certificate chain and hostname verified", verify=verify, references=TLS_REFS),
+                  detail=f"Certificate chain and hostname verified (issuer: {issuer_text})",
+                  verify=verify, references=TLS_REFS),
             check(MODULE, target, "web.tls_expiring", "certificate", exp_status,
                   title="TLS certificate expires soon", description=exp_desc,
                   severity=exp_severity, confidence="high",
-                  evidence=f"Expires: {expires.isoformat()} ({int(remaining)}d remaining)",
+                  evidence=f"Expires: {expires.isoformat()} ({int(remaining)}d remaining); issuer: {issuer_text}",
                   remediation="Renew and install a valid TLS certificate before it expires.",
                   verify=verify, references=TLS_REFS),
             check(MODULE, target, "web.tls_version", "tls", "pass" if version_ok else "fail",
@@ -815,6 +827,8 @@ class WebSecurityInspector:
         crawl_max_requests: int = CRAWL_DEFAULT_MAX_REQUESTS,
         crawl_delay: float = CRAWL_MIN_DELAY_SECONDS,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
+        cert_warn_days: int = 14,
+        cert_critical_days: int = 7,
     ) -> None:
         from cybermirror.core.config import WebSettings
         self.timeout = WebSettings(timeout_seconds=timeout).timeout_seconds
@@ -832,6 +846,8 @@ class WebSecurityInspector:
         self.crawl_max_requests = crawl_max_requests
         self.crawl_delay = crawl_delay
         self.max_response_bytes = max_response_bytes
+        self.cert_warn_days = cert_warn_days
+        self.cert_critical_days = cert_critical_days
 
     def _http_timeout(self) -> httpx.Timeout:
         return httpx.Timeout(connect=self.timeout, read=self.timeout, write=self.timeout, pool=self.timeout)
@@ -842,7 +858,8 @@ class WebSecurityInspector:
         is_deep = self.profile == "deep"
         results: list[CheckResult | ModuleIssue] = []
         if not is_http:
-            results.extend(inspect_tls(target, self.timeout, deep=is_deep))
+            results.extend(inspect_tls(target, self.timeout, deep=is_deep,
+                                       warn_days=self.cert_warn_days, critical_days=self.cert_critical_days))
 
         current_url = target
         redirect_chain: list[str] = [target]

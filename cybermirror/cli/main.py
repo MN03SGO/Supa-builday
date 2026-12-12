@@ -361,6 +361,8 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
         crawl_max_depth=crawl_max_depth,
         crawl_max_requests=crawl_max_requests,
         crawl_delay=crawl_delay,
+        cert_warn_days=loaded.values["cert_warn_days"],
+        cert_critical_days=loaded.values["cert_critical_days"],
     ))
     try:
         result = engine.run(target, scope=eff_scope)
