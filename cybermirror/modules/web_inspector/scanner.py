@@ -100,6 +100,15 @@ VERSION_RE = re.compile(r"(?:/|\s)\d+(?:\.\d+)+|/\d+")
 DIRECTIVE_WILDCARDS = frozenset({"*", "http:", "https:", "ws:", "wss:", "data:"})
 
 
+def _join_evidence_items(items: list[str], limit: int = 5, sep: str = "; ") -> str:
+    shown = items[:limit]
+    remaining = len(items) - len(shown)
+    text = sep.join(shown)
+    if remaining > 0:
+        text += f"{sep}and {remaining} more"
+    return text
+
+
 def _safe_clip(value: str, limit: int = MAX_EVIDENCE_VALUE) -> str:
     cleaned = sanitize_text(value).replace("\r", " ").replace("\n", " ").strip()
     if len(cleaned) > limit:
@@ -179,7 +188,7 @@ def _evaluate_hsts(target: str, headers: httpx.Headers | None) -> CheckResult:
                      description="The HTTPS response does not enforce HTTP Strict Transport Security.",
                      severity="medium", confidence="high",
                      evidence="Strict-Transport-Security absent or empty",
-                     remediation="Set header: Strict-Transport-Security: max-age=31536000; includeSubDomains",
+                     remediation="Start with Strict-Transport-Security: max-age=300 and increase gradually to 31536000; add includeSubDomains only after confirming every subdomain supports HTTPS.",
                      verify=verify, references=HSTS_REFS)
     issues = []
     max_age_match = re.search(r"(?i)(?:^|;)\s*max-age\s*=\s*(\d+)(?:\s*;|$)", raw)
@@ -195,7 +204,7 @@ def _evaluate_hsts(target: str, headers: httpx.Headers | None) -> CheckResult:
                      description="Strict-Transport-Security does not meet the minimum hardened policy.",
                      severity="medium", confidence="high",
                      evidence=f"Value: {_safe_clip(raw)} ({', '.join(issues)})",
-                     remediation="Set header: Strict-Transport-Security: max-age=31536000; includeSubDomains",
+                     remediation="Start with Strict-Transport-Security: max-age=300 and increase gradually to 31536000; add includeSubDomains only after confirming every subdomain supports HTTPS.",
                      verify=verify, references=HSTS_REFS)
     return check(MODULE, target, "web.strict_transport_security_missing", "strict-transport-security", "pass",
                  title="Weak or missing HSTS", severity="medium", confidence="high",
@@ -220,7 +229,7 @@ def _evaluate_csp(target: str, headers: httpx.Headers | None) -> CheckResult:
                      description="The response does not include a Content-Security-Policy header.",
                      severity="medium", confidence="high",
                      evidence="Content-Security-Policy absent or empty",
-                     remediation="Set header: Content-Security-Policy: default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+                     remediation="Test a policy first using Content-Security-Policy-Report-Only (e.g. default-src 'self'; object-src 'none'; frame-ancestors 'none') before enforcing it.",
                      verify=verify, references=CSP_REFS)
     directives = _parse_csp(raw)
     issues = []
@@ -242,8 +251,8 @@ def _evaluate_csp(target: str, headers: httpx.Headers | None) -> CheckResult:
                      title="Weak or missing Content-Security-Policy",
                      description="Content-Security-Policy contains unsafe sources or omits required directives.",
                      severity="medium", confidence="high",
-                     evidence="; ".join(issues)[:MAX_EVIDENCE_VALUE],
-                     remediation="Remove 'unsafe-inline', 'unsafe-eval', and wildcards; include object-src 'none' and frame-ancestors 'none' (or 'self').",
+                     evidence=_join_evidence_items(issues),
+                     remediation="Test changes first with Content-Security-Policy-Report-Only; remove 'unsafe-inline', 'unsafe-eval', and wildcards, and include object-src 'none' and frame-ancestors 'none' (or 'self').",
                      verify=verify, references=CSP_REFS)
     return check(MODULE, target, "web.content_security_policy_missing", "content-security-policy", "pass",
                  title="Weak or missing Content-Security-Policy", severity="medium", confidence="high",
@@ -371,7 +380,7 @@ def _evaluate_cookies(target: str, headers: httpx.Headers | None) -> list[CheckR
                   title="Cookies missing security attributes", severity="medium", confidence="high",
                   detail="HTTP response unavailable", verify=cookie_verify, references=COOKIE_REFS),
             check(MODULE, target, "web.cookies_cache_control", "cache-control", "unknown",
-                  title="Missing Cache-Control on Set-Cookie response", severity="medium", confidence="high",
+                  title="Missing Cache-Control on Set-Cookie response", severity="low", confidence="high",
                   detail="HTTP response unavailable", verify=cache_verify, references=CACHE_REFS),
         ]
     set_cookies = headers.get_list("set-cookie")
@@ -381,7 +390,7 @@ def _evaluate_cookies(target: str, headers: httpx.Headers | None) -> list[CheckR
                   title="Cookies missing security attributes", severity="medium", confidence="high",
                   detail="No Set-Cookie headers returned", verify=cookie_verify, references=COOKIE_REFS),
             check(MODULE, target, "web.cookies_cache_control", "cache-control", "pass",
-                  title="Missing Cache-Control on Set-Cookie response", severity="medium", confidence="high",
+                  title="Missing Cache-Control on Set-Cookie response", severity="low", confidence="high",
                   detail="No Set-Cookie headers returned", verify=cache_verify, references=CACHE_REFS),
         ]
     cookie_issues = []
@@ -409,7 +418,7 @@ def _evaluate_cookies(target: str, headers: httpx.Headers | None) -> list[CheckR
                               title="Cookies missing security attributes",
                               description="One or more Set-Cookie headers omit required security attributes.",
                               severity="medium", confidence="high",
-                              evidence="; ".join(cookie_issues)[:MAX_EVIDENCE_VALUE],
+                              evidence=_join_evidence_items(cookie_issues),
                               remediation="Add Secure, HttpOnly, and SameSite=Lax (or SameSite=Strict) to every Set-Cookie header.",
                               verify=cookie_verify, references=COOKIE_REFS)
     else:
@@ -422,16 +431,16 @@ def _evaluate_cookies(target: str, headers: httpx.Headers | None) -> list[CheckR
     directives = {token.strip().lower().split("=", 1)[0] for token in cache_control.split(",") if token.strip()}
     if "no-store" in directives:
         cache_result = check(MODULE, target, "web.cookies_cache_control", "cache-control", "pass",
-                             title="Missing Cache-Control on Set-Cookie response", severity="medium", confidence="high",
+                             title="Missing Cache-Control on Set-Cookie response", severity="low", confidence="high",
                              detail=f"Cache-Control: {_safe_clip(cache_control)}",
                              verify=cache_verify, references=CACHE_REFS)
     else:
         evidence = "Cache-Control absent or empty" if not cache_control else f"Cache-Control: {_safe_clip(cache_control)}"
         cache_result = check(MODULE, target, "web.cookies_cache_control", "cache-control", "fail",
                              title="Missing Cache-Control on Set-Cookie response",
-                             description="Responses setting cookies should include Cache-Control: no-store to prevent caching.",
-                             severity="medium", confidence="high", evidence=evidence,
-                             remediation="Set header: Cache-Control: no-store",
+                             description="Responses setting cookies may be cached if Cache-Control: no-store is missing.",
+                             severity="low", confidence="high", evidence=evidence,
+                             remediation="Prefer not issuing cookies on public pages; set Cache-Control: no-store only on authenticated/session responses.",
                              verify=cache_verify, references=CACHE_REFS)
     return [cookie_result, cache_result]
 
@@ -490,7 +499,7 @@ def _evaluate_disclosure(target: str, headers: httpx.Headers | None) -> CheckRes
                      title="Server or framework version disclosed",
                      description="Response headers expose software version numbers useful for fingerprinting.",
                      severity="low", confidence="high",
-                     evidence="; ".join(leaked)[:MAX_EVIDENCE_VALUE],
+                     evidence=_join_evidence_items(leaked),
                      remediation="Configure the server/framework to omit version numbers from Server and X-Powered-By headers.",
                      verify=verify, references=DISCLOSURE_REFS)
     return check(MODULE, target, "web.server_disclosure", "server", "pass",
