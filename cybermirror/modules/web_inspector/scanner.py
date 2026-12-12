@@ -12,7 +12,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from cybermirror import __version__
-from cybermirror.core.checks import check
+from cybermirror.core.checks import CheckSpec, check
 from cybermirror.core.models import CheckResult, ModuleIssue, ModuleMetadata
 from cybermirror.core.output import sanitize_text
 from cybermirror.core.scope import ScopeError, check_scope
@@ -1104,3 +1104,71 @@ class WebSecurityInspector:
                                                                   "reason": "HTTP response unavailable"}))
         del request_failed
         return results
+
+
+def _web_spec(check_id, subject, title, severity, confidence, enabled_by, verify, remediation, references,
+              severities=()):
+    return CheckSpec(check_id=check_id, module=MODULE, title=title, severity=severity, confidence=confidence,
+                     requires_root=False, enabled_by=enabled_by, verify=verify, remediation=remediation,
+                     references=references, severities=severities, subject=subject)
+
+
+_TLS_VERIFY = "openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null"
+# Static catalog of every check this module can report; scan-time results may refine remediation text.
+WEB_CHECKS = (
+    _web_spec("web.http_unencrypted", "scheme", "HTTP is not encrypted", "medium", "high", "always",
+              "curl -sI <URL>", "Serve the application over HTTPS and redirect HTTP requests to HTTPS.",
+              HTTP_REFS, ("low", "medium")),
+    _web_spec("web.http_response", "response", "HTTP response obtained", "informational", "medium", "always",
+              "curl -sI <URL>", "Confirm the URL is reachable from this host and authorized for scanning.", HTTP_REFS),
+    _web_spec("web.http_to_https_redirect", "redirect", "HTTP does not redirect to HTTPS", "medium", "high",
+              "HTTP URL with --follow-redirects", "curl -sIL --max-redirs 5 <URL>",
+              "Redirect HTTP requests directly to HTTPS with a 301/308 response.", REDIRECT_REFS),
+    _web_spec("web.strict_transport_security_missing", "strict-transport-security", "Weak or missing HSTS",
+              "medium", "high", "HTTPS response", "curl -sI <URL> | grep -i strict-transport-security",
+              "Start with Strict-Transport-Security: max-age=300 and increase gradually to 31536000; add "
+              "includeSubDomains only after confirming every subdomain supports HTTPS.", HSTS_REFS),
+    _web_spec("web.content_security_policy_missing", "content-security-policy",
+              "Weak or missing Content-Security-Policy", "medium", "high", "HTML response",
+              "curl -sI <URL> | grep -i content-security-policy",
+              "Test a policy first using Content-Security-Policy-Report-Only before enforcing it.", CSP_REFS),
+    _web_spec("web.permissions_policy_missing", "permissions-policy", "Weak or missing Permissions-Policy", "low",
+              "medium", "HTML response", "curl -sI <URL> | grep -i permissions-policy",
+              "Set header: Permissions-Policy: camera=(), microphone=(), geolocation=()", PERMISSIONS_REFS),
+    _web_spec("web.referrer_policy_missing", "referrer-policy", "Weak or missing Referrer-Policy", "low", "high",
+              "always", "curl -sI <URL> | grep -i referrer-policy",
+              "Set header: Referrer-Policy: strict-origin-when-cross-origin", REFERRER_REFS),
+    _web_spec("web.x_content_type_options_missing", "x-content-type-options",
+              "Invalid or missing X-Content-Type-Options", "low", "high", "always",
+              "curl -sI <URL> | grep -i x-content-type-options", "Set header: X-Content-Type-Options: nosniff",
+              XCTO_REFS),
+    _web_spec("web.framing_missing", "framing", "Weak or missing framing protection", "medium", "high",
+              "HTML response", "curl -sI <URL> | grep -iE 'x-frame-options|content-security-policy'",
+              "Set CSP frame-ancestors 'none' (or 'self') and/or X-Frame-Options: DENY", FRAMING_REFS),
+    _web_spec("web.cookies_insecure", "set-cookie", "Cookies missing security attributes", "medium", "high",
+              "always", "curl -sI <URL> | grep -i set-cookie",
+              "Add Secure, HttpOnly, and SameSite=Lax (or SameSite=Strict) to every Set-Cookie header.", COOKIE_REFS),
+    _web_spec("web.cookies_cache_control", "cache-control", "Missing Cache-Control on Set-Cookie response", "low",
+              "high", "always", "curl -sI <URL> | grep -iE 'set-cookie|cache-control'",
+              "Prefer not issuing cookies on public pages; set Cache-Control: no-store only on "
+              "authenticated/session responses.", CACHE_REFS),
+    _web_spec("web.cors_permissive", "access-control-allow-origin", "Permissive CORS policy", "high", "high",
+              "always", "curl -sI <URL> | grep -i access-control-allow",
+              "Return an explicit allowlisted origin and never combine '*' with credentials.", CORS_REFS,
+              ("low", "high")),
+    _web_spec("web.server_disclosure", "server", "Server or framework version disclosed", "low", "high", "always",
+              "curl -sI <URL> | grep -iE '^(server|x-powered-by):'",
+              "Configure the server/framework to omit version numbers from Server and X-Powered-By headers.",
+              DISCLOSURE_REFS),
+    _web_spec("web.tls_invalid", "certificate", "TLS certificate verification failed", "high", "high", "HTTPS URL",
+              _TLS_VERIFY, "Install a valid certificate trusted by clients for this hostname.", TLS_REFS),
+    _web_spec("web.tls_expiring", "certificate", "TLS certificate expires soon", "low", "high", "HTTPS URL",
+              _TLS_VERIFY, "Renew and install a valid TLS certificate before it expires.", TLS_REFS, ("low", "high")),
+    _web_spec("web.tls_version", "tls", "Deprecated TLS protocol negotiated", "high", "high", "HTTPS URL",
+              _TLS_VERIFY, "Disable TLS 1.0/1.1 and configure the server for TLS 1.2 and TLS 1.3.", TLS_REFS),
+    _web_spec("web.tls_cipher", "tls", "Weak TLS cipher negotiated", "medium", "medium", "HTTPS URL", _TLS_VERIFY,
+              "Configure strong AEAD cipher suites (ECDHE with AES-GCM or ChaCha20-Poly1305).", TLS_REFS),
+    _web_spec("web.tls_legacy_protocols", "tls", "Legacy TLS protocols accepted", "high", "high",
+              "HTTPS URL with --profile deep", "openssl s_client -tls1_1 -connect <HOST>:<PORT> -servername <HOST> </dev/null",
+              "Disable TLS 1.0 and TLS 1.1; allow only TLS 1.2 and TLS 1.3.", TLS_REFS),
+)

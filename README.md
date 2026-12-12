@@ -120,6 +120,64 @@ Los errores de ejecución tienen prioridad sobre los umbrales. Un resultado `unk
 - No explora rutas, no ejecuta explotación automática, no identifica todas las vulnerabilidades y no sustituye la revisión humana. No hay importadores ni plugins externos implementados.
 - Los informes y la base de datos pueden revelar información sensible. Restringe su acceso y evita compartirlos sin autorización.
 
+### Catálogo de comprobaciones
+
+Generado con `cybermirror checks list --format md` mediante `python scripts/gen_checks_doc.py`; no lo edites a mano.
+
+<!-- checks:start -->
+| check_id | Module | Severity | Confidence | Root | Enabled by | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| `web.http_unencrypted` | web_inspector | medium (varies: low, medium) | high | no | always | `curl -sI <URL>` |
+| `web.http_response` | web_inspector | informational | medium | no | always | `curl -sI <URL>` |
+| `web.http_to_https_redirect` | web_inspector | medium | high | no | HTTP URL with --follow-redirects | `curl -sIL --max-redirs 5 <URL>` |
+| `web.strict_transport_security_missing` | web_inspector | medium | high | no | HTTPS response | `curl -sI <URL> \| grep -i strict-transport-security` |
+| `web.content_security_policy_missing` | web_inspector | medium | high | no | HTML response | `curl -sI <URL> \| grep -i content-security-policy` |
+| `web.permissions_policy_missing` | web_inspector | low | medium | no | HTML response | `curl -sI <URL> \| grep -i permissions-policy` |
+| `web.referrer_policy_missing` | web_inspector | low | high | no | always | `curl -sI <URL> \| grep -i referrer-policy` |
+| `web.x_content_type_options_missing` | web_inspector | low | high | no | always | `curl -sI <URL> \| grep -i x-content-type-options` |
+| `web.framing_missing` | web_inspector | medium | high | no | HTML response | `curl -sI <URL> \| grep -iE 'x-frame-options\|content-security-policy'` |
+| `web.cookies_insecure` | web_inspector | medium | high | no | always | `curl -sI <URL> \| grep -i set-cookie` |
+| `web.cookies_cache_control` | web_inspector | low | high | no | always | `curl -sI <URL> \| grep -iE 'set-cookie\|cache-control'` |
+| `web.cors_permissive` | web_inspector | high (varies: low, high) | high | no | always | `curl -sI <URL> \| grep -i access-control-allow` |
+| `web.server_disclosure` | web_inspector | low | high | no | always | `curl -sI <URL> \| grep -iE '^(server\|x-powered-by):'` |
+| `web.tls_invalid` | web_inspector | high | high | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_expiring` | web_inspector | low (varies: low, high) | high | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_version` | web_inspector | high | high | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_cipher` | web_inspector | medium | medium | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_legacy_protocols` | web_inspector | high | high | no | HTTPS URL with --profile deep | `openssl s_client -tls1_1 -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `sys.unsafe_permissions` | system_inspector | high | high | no | profiles: basic, standard, deep | `stat -c '%a %U:%G' /etc/passwd /etc/shadow` |
+| `sys.ssh.permit_root_login` | system_inspector | high | high | yes | profiles: basic, standard, deep | `sshd -T \| grep '^permitrootlogin '` |
+| `sys.ssh.password_authentication` | system_inspector | medium | high | yes | profiles: basic, standard, deep | `sshd -T \| grep '^passwordauthentication '` |
+| `sys.ssh.empty_passwords` | system_inspector | high | high | yes | profiles: basic, standard, deep | `sshd -T \| grep '^permitemptypasswords '` |
+| `sys.ssh.x11_forwarding` | system_inspector | low | high | yes | profiles: basic, standard, deep | `sshd -T \| grep '^x11forwarding '` |
+| `sys.ssh.max_auth_tries` | system_inspector | low | high | yes | profiles: basic, standard, deep | `sshd -T \| grep '^maxauthtries '` |
+| `sys.ssh.weak_algorithms` | system_inspector | high (varies: low, high) | high | yes | profiles: basic, standard, deep | `sshd -T \| grep -E '^(ciphers\|macs\|kexalgorithms) '` |
+| `sys.ssh.directory_permissions` | system_inspector | medium | high | no | profiles: basic, standard, deep | `stat -c '%a %U:%G' /etc/ssh` |
+| `sys.ssh.host_key_permissions` | system_inspector | high | high | no | profiles: basic, standard, deep | `stat -c '%a %U:%G' /etc/ssh/ssh_host_*_key` |
+| `sys.files.cron_permissions` | system_inspector | high | high | no | profiles: standard, deep | `stat -c '%a %U:%G %n' /etc/crontab /etc/cron.d /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* 2>/dev/null` |
+| `sys.accounts.uid_zero` | system_inspector | high | high | no | profiles: basic, standard, deep | `awk -F: '$3 == 0 {print $1}' /etc/passwd` |
+| `sys.accounts.empty_passwords` | system_inspector | critical | high | yes | profiles: basic, standard, deep | `sudo awk -F: '$2 == "" {print $1}' /etc/shadow` |
+| `sys.accounts.service_shells` | system_inspector | medium | medium | no | profiles: basic, standard, deep | `awk -F: '$3 > 0 && $3 < 1000 {print $1, $3, $7}' /etc/passwd` |
+| `sys.accounts.sudo_nopasswd` | system_inspector | high | medium | yes | profiles: basic, standard, deep | `sudo grep -R -n NOPASSWD /etc/sudoers /etc/sudoers.d` |
+| `sys.network.exposed_listeners` | system_inspector | low (varies: low, medium) | high | no | profiles: standard, deep | `ss -tln` |
+| `sys.network.firewall` | system_inspector | medium (varies: medium, high) | medium | yes | profiles: standard, deep | `sudo nft list ruleset; sudo ufw status; sudo iptables -S` |
+| `sys.kernel.kernel_randomize_va_space` | system_inspector | medium | high | no | profiles: basic, standard, deep | `cat /proc/sys/kernel/randomize_va_space` |
+| `sys.kernel.kernel_kptr_restrict` | system_inspector | low | high | no | profiles: basic, standard, deep | `cat /proc/sys/kernel/kptr_restrict` |
+| `sys.kernel.kernel_yama_ptrace_scope` | system_inspector | low | high | no | profiles: basic, standard, deep | `cat /proc/sys/kernel/yama/ptrace_scope` |
+| `sys.kernel.net_ipv4_conf_all_rp_filter` | system_inspector | low | high | no | profiles: basic, standard, deep | `cat /proc/sys/net/ipv4/conf/all/rp_filter` |
+| `sys.kernel.net_ipv4_tcp_syncookies` | system_inspector | medium | high | no | profiles: basic, standard, deep | `cat /proc/sys/net/ipv4/tcp_syncookies` |
+| `sys.kernel.fs_suid_dumpable` | system_inspector | low | high | no | profiles: basic, standard, deep | `cat /proc/sys/fs/suid_dumpable` |
+| `sys.mount.tmp` | system_inspector | low | high | no | profiles: standard, deep | `findmnt -no TARGET,OPTIONS --target /tmp` |
+| `sys.mount.var_tmp` | system_inspector | low | high | no | profiles: standard, deep | `findmnt -no TARGET,OPTIONS --target /var/tmp` |
+| `sys.mount.dev_shm` | system_inspector | low | high | no | profiles: standard, deep | `findmnt -no TARGET,OPTIONS --target /dev/shm` |
+| `sys.kernel.mac_enforcement` | system_inspector | high | medium | no | profiles: standard, deep | `sudo aa-status --json; getenforce` |
+| `sys.kernel.auditd` | system_inspector | low | high | yes | profiles: standard, deep | `sudo auditctl -s` |
+| `sys.system.automatic_updates` | system_inspector | medium | medium | no | profiles: standard, deep | `apt-config dump \| grep -E 'Update-Package-Lists\|Unattended-Upgrade'` |
+| `sys.files.unexpected_suid_sgid` | system_inspector | high (varies: low, medium, high) | medium | no | profiles: standard, deep | `find /usr /opt /etc -xdev -type f -perm /6000 -print` |
+| `sys.files.world_writable_directories` | system_inspector | high | high | no | profiles: standard, deep | `find /usr /opt /etc -xdev -type d -perm -0002 ! -perm -1000 -print` |
+| `sys.package_updates` | system_inspector | low | medium | no | profiles: standard, deep | `apt list --upgradable` |
+<!-- checks:end -->
+
 ### Resultados por sujeto
 
 Las comprobaciones con varios elementos generan un resultado por elemento, con su propio `subject` y huella, para que `diff` detecte elementos nuevos y resueltos: escuchas expuestas (`tcp:<dirección>:<puerto>`), SUID/SGID y directorios escribibles por todos (ruta), shells de servicio (cuenta), y permisos de cron y de claves SSH (ruta). Solo los fallos se desglosan; sin fallos hay un único resultado `pass` de resumen. Cada comprobación genera como máximo 200 resultados; el resto se resume en un resultado con subject terminado en `:overflow`. Las supresiones y las listas permitidas coinciden con el `subject` mediante glob. En `diff`, un sujeto que desaparece cuenta como resuelto solo si la ejecución nueva evaluó la comprobación completa (sin `unknown` ni resumen `:overflow`). Los historiales anteriores se conservan sin reinterpretarse: al migrar, sus ejecuciones se marcan como agregadas y, al compararlas con una ejecución granular, los sujetos agregados antiguos y los nuevos sujetos de esa misma comprobación se muestran como `unknown`, no como resueltos ni nuevos. Un `pass` explícito con la misma identidad sigue contando como resuelto.

@@ -14,7 +14,7 @@ import stat
 import subprocess
 import time
 
-from cybermirror.core.checks import check
+from cybermirror.core.checks import CheckSpec, check
 from cybermirror.core.models import OVERFLOW_SUFFIX
 
 MODULE = "system_inspector"
@@ -1453,3 +1453,31 @@ def run_checks(inspector, target, profile, privileged, suid_allowlist=None, max_
         for index, (rule, noun) in enumerate(zip(WALK_RULES, ("SUID/SGID files", "world-writable directories"))):
             results.extend(granular_check(rule, target, lambda index=index: walk_offenders(ctx, index), noun))
     return results
+
+
+# Severities a rule can report when they depend on provenance, firewall policy or configuration.
+VARIABLE_SEVERITIES = {
+    "sys.ssh.weak_algorithms": ("low", "high"),
+    "sys.network.exposed_listeners": ("low", "medium"),
+    "sys.network.firewall": ("medium", "high"),
+    "sys.files.unexpected_suid_sgid": ("low", "medium", "high"),
+}
+GRANULAR_SUBJECTS = {
+    "sys.ssh.host_key_permissions": "<path>",
+    "sys.files.cron_permissions": "<path>",
+    "sys.accounts.service_shells": "<account>",
+    "sys.network.exposed_listeners": "tcp:<addr>:<port>",
+    "sys.files.unexpected_suid_sgid": "<path>",
+    "sys.files.world_writable_directories": "<path>",
+}
+PROFILE_LABELS = {"basic": "profiles: basic, standard, deep", "standard": "profiles: standard, deep",
+                  "deep": "profile: deep"}
+
+
+def rule_specs():
+    return [CheckSpec(check_id=rule.check_id, module=MODULE, title=rule.description, severity=rule.severity,
+                      confidence=rule.confidence, requires_root=rule.privileged,
+                      enabled_by=PROFILE_LABELS[rule.profile], verify=rule.verify, remediation=rule.remediation,
+                      references=rule.references, severities=VARIABLE_SEVERITIES.get(rule.check_id, ()),
+                      subject=GRANULAR_SUBJECTS.get(rule.check_id, rule.subject))
+            for rule in all_rules("deep")]
