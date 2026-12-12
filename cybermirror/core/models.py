@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from hashlib import sha256
 import socket
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -93,6 +93,14 @@ class ModuleIssue(BaseModel):
     message: str
 
 
+class ModuleMetadata(BaseModel):
+    """Report context from a module (e.g. a crawl summary); never a finding or check result."""
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1)
+    value: Any
+
+
 class ModuleRun(BaseModel):
     module: str
     status: Literal["ok", "error", "skipped"]
@@ -109,6 +117,7 @@ class AuditResult(BaseModel):
     check_results: list[CheckResult] = Field(default_factory=list)
     errors: list[ModuleError] = Field(default_factory=list)
     module_runs: list[ModuleRun] = Field(default_factory=list)
+    metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 def normalize_target(target: str) -> str:

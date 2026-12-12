@@ -3,14 +3,14 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Protocol
 
-from .models import AuditResult, CheckResult, Finding, ModuleError, ModuleIssue, ModuleRun, utc_now
+from .models import AuditResult, CheckResult, Finding, ModuleError, ModuleIssue, ModuleMetadata, ModuleRun, utc_now
 from .scope import check_scope
 
 
 class AuditModule(Protocol):
     name: str
 
-    def scan(self, target: str) -> Iterable[CheckResult | Finding | ModuleIssue | dict[str, Any]]: ...
+    def scan(self, target: str) -> Iterable[CheckResult | Finding | ModuleIssue | ModuleMetadata | dict[str, Any]]: ...
 
 
 class AuditEngine:
@@ -46,6 +46,9 @@ class AuditEngine:
                 for item in self._modules[name].scan(target):
                     if isinstance(item, ModuleIssue):
                         issues.append(item.message)
+                        continue
+                    if isinstance(item, ModuleMetadata):
+                        result.metadata.setdefault(name, {})[item.key] = item.value
                         continue
                     try:
                         # Override provenance: a module cannot claim another module or target.
