@@ -48,11 +48,19 @@ def test_security_job_is_separate_and_non_blocking():
     assert "bandit" in commands and "pip-audit" in commands
 
 
-def test_actions_are_pinned_to_exact_versions():
-    uses = re.findall(r"uses:\s*(\S+)", WORKFLOW.read_text(encoding="utf-8"))
-    assert uses
-    for action in uses:
-        assert re.fullmatch(r"[\w.-]+/[\w.-]+@(v\d+\.\d+\.\d+|[0-9a-f]{40})", action), action
+def test_actions_are_pinned_to_full_commit_shas_with_the_tag_in_a_comment():
+    lines = [line for line in WORKFLOW.read_text(encoding="utf-8").splitlines() if "uses:" in line]
+    assert lines
+    for line in lines:
+        assert re.fullmatch(r"\s*-?\s*uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+", line), line
+
+
+def test_dependabot_updates_actions_and_pip():
+    config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+    assert config["version"] == 2
+    ecosystems = {entry["package-ecosystem"]: entry for entry in config["updates"]}
+    assert set(ecosystems) == {"github-actions", "pip"}
+    assert all(entry["directory"] == "/" and entry["schedule"]["interval"] for entry in ecosystems.values())
 
 
 def _pyproject():

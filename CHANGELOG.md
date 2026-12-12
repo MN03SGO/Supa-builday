@@ -8,6 +8,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ### Cambiado
 
+- La CI fija `actions/checkout` (v7.0.1) y `actions/setup-python` (v7.1.0) por SHA de commit completo y Dependabot mantiene al día las acciones y las dependencias pip.
 - `diff` en texto muestra solo los cambios; los persistentes sin cambio de severidad se resumen en una línea y `--all` los lista.
 
 ### Añadido
