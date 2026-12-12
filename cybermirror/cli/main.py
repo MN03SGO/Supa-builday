@@ -1,6 +1,7 @@
 """CyberMirror command line."""
 from dataclasses import asdict
 from enum import Enum
+from datetime import date
 import json
 import os
 import sys
@@ -16,8 +17,18 @@ from cybermirror.core.comparison import compare, history as read_history
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity, local_host_target, normalize_target
 from cybermirror.core.output import render
-from cybermirror.core.scope import ScopeError
+from cybermirror.core.scope import SCOPE_HELP, ScopeError, ScopeSyntaxError
 from cybermirror.core.storage import DuplicateLabelError, database_path, save_run
+from cybermirror.core.suppressions import (
+    SuppressionError,
+    default_suppressions_path,
+    load_all_suppressions,
+    load_suppressions,
+    partition_findings,
+    save_suppressions,
+    validate_entry,
+)
+from cybermirror.core.user_config import UserConfigError, load_user_config
 from cybermirror.modules.catalog import BUILTIN_MODULES
 from cybermirror.modules.system_inspector.scanner import SystemSecurityInspector
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, validate_url
@@ -49,6 +60,122 @@ class DiffFailOn(str, Enum):
 
 modules_app = typer.Typer(no_args_is_help=True, help="Inspect available built-in modules.")
 app.add_typer(modules_app, name="modules")
+config_app = typer.Typer(no_args_is_help=True, help="Inspect effective CyberMirror configuration.")
+app.add_typer(config_app, name="config")
+suppress_app = typer.Typer(no_args_is_help=True, help="Manage accepted-risk suppressions.")
+app.add_typer(suppress_app, name="suppress")
+
+
+@config_app.command("show")
+def config_show(config: Optional[Path] = typer.Option(None, "--config", help="Path to config.toml.")) -> None:
+    """Show effective configuration values and where each value came from."""
+    try:
+        loaded = load_user_config(config)
+    except UserConfigError as exc:
+        typer.echo(f"Config error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    for warning in loaded.warnings:
+        typer.echo(warning, err=True)
+    typer.echo(f"Config file: {loaded.path}" + (" (exists)" if loaded.path.exists() else " (not found)"))
+    for key in sorted(loaded.values):
+        typer.echo(f"{key} = {json.dumps(loaded.values[key])}  [{loaded.sources[key]}]")
+
+
+@suppress_app.command("add")
+def suppress_add(
+    check_id: str = typer.Option(..., "--check-id", help="Exact check ID to suppress."),
+    reason: str = typer.Option(..., "--reason", help="Why this finding is accepted."),
+    expires: str = typer.Option(..., "--expires", help="Expiration date (YYYY-MM-DD, max 365 days)."),
+    subject: Optional[str] = typer.Option(None, "--subject", help="Optional subject or glob pattern."),
+    target: Optional[str] = typer.Option(None, "--target", help="Optional exact target."),
+    suppressions_file: Optional[Path] = typer.Option(None, "--file", help="Path to suppressions.toml."),
+) -> None:
+    """Add an accepted-risk suppression entry."""
+    path = suppressions_file or default_suppressions_path()
+    try:
+        existing = load_all_suppressions(path)
+        raw = {"check_id": check_id, "reason": reason, "expires": expires, "created": date.today().isoformat()}
+        if subject is not None:
+            raw["subject"] = subject
+        if target is not None:
+            raw["target"] = target
+        entry = validate_entry(raw, index=len(existing) + 1)
+        existing.append(entry)
+        save_suppressions(existing, path)
+    except SuppressionError as exc:
+        typer.echo(f"Suppression error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(f"Added suppression for {entry.check_id} (expires {entry.expires.isoformat()}) to {path}")
+
+
+@suppress_app.command("list")
+def suppress_list(
+    suppressions_file: Optional[Path] = typer.Option(None, "--file", help="Path to suppressions.toml."),
+) -> None:
+    """List suppressions, marking expired and expiring-soon entries."""
+    path = suppressions_file or default_suppressions_path()
+    try:
+        entries = load_all_suppressions(path)
+    except SuppressionError as exc:
+        typer.echo(f"Suppression error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    if not entries:
+        typer.echo(f"No suppressions in {path}")
+        return
+    today = date.today()
+    for idx, entry in enumerate(entries, 1):
+        if entry.is_expired(today):
+            state = "EXPIRED"
+        elif entry.is_expiring_soon(today):
+            state = f"EXPIRING SOON ({entry.days_remaining(today)}d)"
+        else:
+            state = "ACTIVE"
+        parts = [f"#{idx}", f"[{state}]", entry.check_id]
+        if entry.subject is not None:
+            parts.append(f"subject={entry.subject}")
+        if entry.target is not None:
+            parts.append(f"target={entry.target}")
+        parts.append(f"expires={entry.expires.isoformat()}")
+        parts.append(f"reason={entry.reason!r}")
+        typer.echo(" ".join(parts))
+
+
+@suppress_app.command("remove")
+def suppress_remove(
+    index: int = typer.Argument(..., min=1, help="1-based suppression index from 'suppress list'."),
+    suppressions_file: Optional[Path] = typer.Option(None, "--file", help="Path to suppressions.toml."),
+) -> None:
+    """Remove a suppression by its 1-based index."""
+    path = suppressions_file or default_suppressions_path()
+    try:
+        entries = load_all_suppressions(path)
+    except SuppressionError as exc:
+        typer.echo(f"Suppression error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    if index > len(entries):
+        typer.echo(f"Suppression index out of range: {index}", err=True)
+        raise typer.Exit(2)
+    removed = entries.pop(index - 1)
+    save_suppressions(entries, path)
+    typer.echo(f"Removed suppression #{index} ({removed.check_id}) from {path}")
+
+
+@suppress_app.command("prune")
+def suppress_prune(
+    suppressions_file: Optional[Path] = typer.Option(None, "--file", help="Path to suppressions.toml."),
+) -> None:
+    """Remove all expired suppressions."""
+    path = suppressions_file or default_suppressions_path()
+    try:
+        entries = load_all_suppressions(path)
+    except SuppressionError as exc:
+        typer.echo(f"Suppression error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    today = date.today()
+    kept = [entry for entry in entries if not entry.is_expired(today)]
+    removed = len(entries) - len(kept)
+    save_suppressions(kept, path)
+    typer.echo(f"Pruned {removed} expired suppression(s); {len(kept)} remaining in {path}")
 
 
 @app.command()
@@ -85,20 +212,35 @@ def module_info(name: str = typer.Argument(..., help="Module name from modules l
         typer.echo(f"  - {check}")
 
 
-def check_exit_status(result: AuditResult, fail_on: Optional[Severity]) -> None:
+def _load_active_suppressions(path: Optional[Path]):
+    try:
+        active, warnings = load_suppressions(path)
+    except SuppressionError as exc:
+        typer.echo(f"Suppression error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    for warning in warnings:
+        typer.echo(warning, err=True)
+    return active
+
+
+def check_exit_status(result: AuditResult, fail_on: Optional[Severity], suppressions: Optional[list] = None) -> None:
     """Prioritize execution errors over a configured severity threshold."""
     if result.errors or any(module.status == "error" for module in result.module_runs):
         raise typer.Exit(3)
     if fail_on is not None:
+        active_findings, _ = partition_findings(result.findings, suppressions or [])
         levels = list(Severity)
         threshold = levels.index(fail_on)
-        if any(levels.index(item.severity) >= threshold for item in result.findings):
+        if any(levels.index(item.severity) >= threshold for item in active_findings):
             raise typer.Exit(1)
 
 
 def display_and_export(result: AuditResult, output: Optional[Path], fail_on: Optional[Severity] = None,
-                       output_format: ReportFormat = ReportFormat.TEXT, verbose: bool = False) -> None:
-    text = render(result, output_format.value)
+                       output_format: ReportFormat = ReportFormat.TEXT, verbose: bool = False,
+                       include_results: bool = False, suppressions: Optional[list] = None,
+                       show_suppressed: bool = False) -> None:
+    text = render(result, output_format.value, include_results=include_results,
+                  suppressions=suppressions, show_suppressed=show_suppressed)
     if text:
         if output_format == ReportFormat.TEXT and sys.stdout.isatty() and "NO_COLOR" not in os.environ:
             text = typer.style(text, fg=typer.colors.GREEN)
@@ -115,7 +257,7 @@ def display_and_export(result: AuditResult, output: Optional[Path], fail_on: Opt
         except OSError as exc:
             typer.echo(f"Could not write report: {exc}", err=True)
             raise typer.Exit(3) from exc
-    check_exit_status(result, fail_on)
+    check_exit_status(result, fail_on, suppressions=suppressions)
 
 
 def save_if_requested(result: AuditResult, db: Optional[Path], no_save: bool, label: Optional[str], quiet: bool) -> None:
@@ -156,10 +298,31 @@ def validate_label(target: str, db: Optional[Path], label: Optional[str]) -> Non
         raise typer.BadParameter(f"Label already used for this target: {label}", param_hint="--label")
 
 
+def _load_cli_config(config_path: Optional[Path], **cli_overrides):
+    try:
+        loaded = load_user_config(config_path, cli_overrides=cli_overrides)
+    except UserConfigError as exc:
+        typer.echo(f"Config error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    for warning in loaded.warnings:
+        typer.echo(warning, err=True)
+    return loaded
+
+
 @app.command()
 def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
+         profile: Optional[SystemProfile] = typer.Option(None, "--profile", help="Web check profile."),
+         follow_redirects: bool = typer.Option(False, "--follow-redirects", help="Follow up to 5 in-scope HTTP(S) redirects."),
+         crawl: bool = typer.Option(False, "--crawl", help="Same-origin passive crawl (requires --profile deep)."),
+         crawl_max_depth: int = typer.Option(2, "--crawl-max-depth", min=1, max=5, help="Maximum crawl depth."),
+         crawl_max_requests: int = typer.Option(10, "--crawl-max-requests", min=1, max=50, help="Maximum crawl requests."),
+         crawl_delay: float = typer.Option(0.25, "--crawl-delay", min=0.0, max=5.0, help="Minimum pause between crawl requests."),
          output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-         scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file; loopback targets are exempt."),
+         scope: Optional[Path] = typer.Option(None, "--scope", help=SCOPE_HELP),
+         config: Optional[Path] = typer.Option(None, "--config", help="Path to config.toml."),
+         suppressions: Optional[Path] = typer.Option(None, "--suppressions", help="Path to suppressions.toml."),
+         show_suppressed: bool = typer.Option(False, "--show-suppressed", help="Display suppressed findings."),
+         include_results: bool = typer.Option(False, "--include-results", help="Include pass/unknown check_result records in JSONL."),
          db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
          no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
          label: Optional[str] = typer.Option(None, "--label", help="Label this run."),
@@ -170,32 +333,63 @@ def scan(url: str = typer.Argument(..., help="Authorized HTTP(S) URL."),
     """Inspect a single authorized web URL."""
     if quiet and verbose:
         raise typer.BadParameter("--quiet and --verbose cannot be combined")
+    loaded = _load_cli_config(
+        config,
+        profile=profile.value if profile is not None else None,
+        fail_on=fail_on.value if fail_on is not None else None,
+        db=str(db) if db is not None else None,
+        scope=str(scope) if scope is not None else None,
+    )
+    eff_profile = loaded.values["profile"]
+    eff_fail_on = Severity(loaded.values["fail_on"]) if loaded.values["fail_on"] else None
+    eff_db = Path(loaded.values["db"]) if loaded.values["db"] else None
+    eff_scope = Path(loaded.values["scope"]) if loaded.values["scope"] else None
+    if crawl and eff_profile != "deep":
+        raise typer.BadParameter("--crawl requires --profile deep", param_hint="--crawl")
     try:
         target = validate_url(url)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="URL") from exc
-    validate_label(target, db, label)
+    validate_label(target, eff_db, label)
+    active_suppressions = _load_active_suppressions(suppressions)
     engine = AuditEngine()
-    engine.register(WebSecurityInspector())
+    engine.register(WebSecurityInspector(
+        profile=eff_profile,
+        follow_redirects=follow_redirects,
+        crawl=crawl,
+        scope=eff_scope,
+        crawl_max_depth=crawl_max_depth,
+        crawl_max_requests=crawl_max_requests,
+        crawl_delay=crawl_delay,
+    ))
     try:
-        result = engine.run(target, scope=scope)
+        result = engine.run(target, scope=eff_scope)
+    except ScopeSyntaxError as exc:
+        typer.echo(f"Scope syntax error: {exc}", err=True)
+        raise typer.Exit(2) from exc
     except ScopeError as exc:
         typer.echo(f"Scope denied: {exc}", err=True)
         raise typer.Exit(4) from exc
-    save_if_requested(result, db, no_save, label, quiet)
-    display_and_export(result, output, fail_on, output_format, verbose)
+    save_if_requested(result, eff_db, no_save, label, quiet)
+    display_and_export(result, output, eff_fail_on, output_format, verbose,
+                       include_results=include_results, suppressions=active_suppressions,
+                       show_suppressed=show_suppressed)
 
 
 @app.command()
 def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="Write the audit as JSON."),
-           scope: Optional[Path] = typer.Option(None, "--scope", help="Authorized scope file; local host and loopback targets are exempt."),
+           scope: Optional[Path] = typer.Option(None, "--scope", help=SCOPE_HELP),
+           config: Optional[Path] = typer.Option(None, "--config", help="Path to config.toml."),
+           suppressions: Optional[Path] = typer.Option(None, "--suppressions", help="Path to suppressions.toml."),
+           show_suppressed: bool = typer.Option(False, "--show-suppressed", help="Display suppressed findings."),
+           include_results: bool = typer.Option(False, "--include-results", help="Include pass/unknown check_result records in JSONL."),
            root: Optional[Path] = typer.Option(None, "--root", help="Test fixture root; host commands and history saving are disabled."),
-           profile: SystemProfile = typer.Option(SystemProfile.STANDARD, "--profile", help="Linux check profile."),
+           profile: Optional[SystemProfile] = typer.Option(None, "--profile", help="Linux check profile."),
            suid_allowlist: Optional[Path] = typer.Option(None, "--suid-allowlist", help="File of allowed SUID/SGID paths for standard/deep scans."),
            service_allowlist: Optional[Path] = typer.Option(None, "--service-account-allowlist", help="File of exempt service accounts."),
            listener_allowlist: Optional[Path] = typer.Option(None, "--listener-allowlist", help="File of allowed listener ports or processes."),
-           walk_max_entries: int = typer.Option(2000000, "--walk-max-entries", min=1, help="Maximum filesystem entries."),
-           walk_timeout: float = typer.Option(120.0, "--walk-timeout", min=0.01, help="Maximum traversal time in seconds."),
+           walk_max_entries: Optional[int] = typer.Option(None, "--walk-max-entries", min=1, help="Maximum filesystem entries."),
+           walk_timeout: Optional[float] = typer.Option(None, "--walk-timeout", min=0.01, help="Maximum traversal time in seconds."),
            exclude_path: Optional[list[Path]] = typer.Option(None, "--exclude-path", help="Absolute path to exclude; repeatable."),
            db: Optional[Path] = typer.Option(None, "--db", help="SQLite history path."),
            no_save: bool = typer.Option(False, "--no-save", help="Do not save this run."),
@@ -207,26 +401,51 @@ def system(output: Optional[Path] = typer.Option(None, "--output", "-o", help="W
     """Inspect security settings on this Linux machine."""
     if quiet and verbose:
         raise typer.BadParameter("--quiet and --verbose cannot be combined")
+    loaded = _load_cli_config(
+        config,
+        profile=profile.value if profile is not None else None,
+        fail_on=fail_on.value if fail_on is not None else None,
+        db=str(db) if db is not None else None,
+        scope=str(scope) if scope is not None else None,
+        walk_max_entries=walk_max_entries,
+        walk_max_seconds=walk_timeout,
+    )
+    eff_profile = loaded.values["profile"]
+    eff_fail_on = Severity(loaded.values["fail_on"]) if loaded.values["fail_on"] else None
+    eff_db = Path(loaded.values["db"]) if loaded.values["db"] else None
+    eff_scope = Path(loaded.values["scope"]) if loaded.values["scope"] else None
+    eff_walk_entries = loaded.values["walk_max_entries"]
+    eff_walk_seconds = loaded.values["walk_max_seconds"]
     if root is not None:
         if label is not None:
             raise typer.BadParameter("--label cannot be used with a test root", param_hint="--label")
         no_save = True
         if not quiet:
             typer.echo("Test root: host commands and history saving are disabled.", err=True)
+    active_suppressions = _load_active_suppressions(suppressions)
     try:
-        inspector = SystemSecurityInspector(root=root, profile=profile.value, suid_allowlist=suid_allowlist,
-                                            service_allowlist=service_allowlist, max_entries=walk_max_entries,
-                                            max_seconds=walk_timeout, exclude_paths=tuple(exclude_path or ()),
+        inspector = SystemSecurityInspector(root=root, profile=eff_profile, suid_allowlist=suid_allowlist,
+                                            service_allowlist=service_allowlist, max_entries=eff_walk_entries,
+                                            max_seconds=eff_walk_seconds, exclude_paths=tuple(exclude_path or ()),
                                             listener_allowlist=listener_allowlist)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     target = f"test-root:{inspector.root}" if inspector.root is not None else local_host_target()
-    validate_label(target, db, label)
+    validate_label(target, eff_db, label)
     engine = AuditEngine()
     engine.register(inspector)
-    result = engine.run(target, scope=scope)
-    save_if_requested(result, db, no_save, label, quiet)
-    display_and_export(result, output, fail_on, output_format, verbose)
+    try:
+        result = engine.run(target, scope=eff_scope)
+    except ScopeSyntaxError as exc:
+        typer.echo(f"Scope syntax error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    except ScopeError as exc:
+        typer.echo(f"Scope denied: {exc}", err=True)
+        raise typer.Exit(4) from exc
+    save_if_requested(result, eff_db, no_save, label, quiet)
+    display_and_export(result, output, eff_fail_on, output_format, verbose,
+                       include_results=include_results, suppressions=active_suppressions,
+                       show_suppressed=show_suppressed)
 
 
 def load_report(path: Path) -> AuditResult:
@@ -245,6 +464,9 @@ def load_report(path: Path) -> AuditResult:
 @app.command()
 def report(path: Path = typer.Argument(..., help="Existing CyberMirror JSON report."),
            severity: Optional[Severity] = typer.Option(None, "--severity", help="Show only findings of this severity."),
+           suppressions: Optional[Path] = typer.Option(None, "--suppressions", help="Path to suppressions.toml."),
+           show_suppressed: bool = typer.Option(False, "--show-suppressed", help="Display suppressed findings."),
+           include_results: bool = typer.Option(False, "--include-results", help="Include pass/unknown check_result records in JSONL."),
            output_format: ReportFormat = typer.Option(ReportFormat.TEXT, "--format"),
            quiet: bool = typer.Option(False, "--quiet"),
            verbose: bool = typer.Option(False, "--verbose"),
@@ -255,7 +477,10 @@ def report(path: Path = typer.Argument(..., help="Existing CyberMirror JSON repo
         raise typer.BadParameter("--quiet and --verbose cannot be combined")
     if severity is not None:
         result = result.model_copy(update={"findings": [item for item in result.findings if item.severity == severity]})
-    display_and_export(result, None, fail_on, output_format, verbose)
+    active_suppressions = _load_active_suppressions(suppressions)
+    display_and_export(result, None, fail_on, output_format, verbose,
+                       include_results=include_results, suppressions=active_suppressions,
+                       show_suppressed=show_suppressed)
 
 
 @app.command()
@@ -275,12 +500,14 @@ def history(target: Optional[str] = typer.Option(None, "--target"),
 @app.command()
 def diff(a: Optional[str] = typer.Argument(None), b: Optional[str] = typer.Argument(None),
          target: Optional[str] = typer.Option(None, "--target"),
+         suppressions: Optional[Path] = typer.Option(None, "--suppressions", help="Path to suppressions.toml."),
          output_format: DiffFormat = typer.Option(DiffFormat.TEXT, "--format"),
          fail_on: DiffFailOn = typer.Option(DiffFailOn.NEW, "--fail-on"),
          db: Optional[Path] = typer.Option(None, "--db")) -> None:
     """Compare two runs of the same target by stable identity."""
+    active_suppressions = _load_active_suppressions(suppressions)
     try:
-        result = compare(db, a, b, target)
+        result = compare(db, a, b, target, suppressions=active_suppressions)
     except ValueError as exc:
         typer.echo(f"Could not compare runs: {exc}", err=True)
         raise typer.Exit(2) from exc
