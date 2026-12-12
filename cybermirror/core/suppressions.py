@@ -4,6 +4,7 @@ from datetime import date
 from fnmatch import fnmatchcase
 import os
 from pathlib import Path
+import stat
 import tomllib
 
 from cybermirror.core.models import Finding
@@ -123,6 +124,15 @@ def load_suppressions(path: Path | None = None, today: date | None = None) -> tu
     if not sup_path.exists():
         return [], []
     try:
+        mode = sup_path.stat().st_mode
+    except OSError:
+        mode = 0
+    if mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return [], [
+            f"Warning: suppressions file is group- or world-writable ({oct(stat.S_IMODE(mode))}) "
+            f"and will NOT be applied: {sup_path}"
+        ]
+    try:
         text = sup_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         raise SuppressionError(f"Cannot read suppressions file {sup_path}: {exc}") from exc
@@ -215,3 +225,4 @@ def partition_findings(findings: list[Finding], suppressions: list[Suppression])
         else:
             active.append(finding)
     return active, suppressed
+

@@ -121,12 +121,26 @@ def test_config_precedence_and_show(monkeypatch, tmp_path):
     assert "[env:CYBERMIRROR_FAIL_ON]" in res.stdout
 
 
-def test_config_world_writable_warns(tmp_path):
+@pytest.mark.parametrize("mode", [0o660, 0o666])
+def test_config_group_or_world_writable_warns(tmp_path, mode):
     cfg = tmp_path / "config.toml"
     cfg.write_text('profile = "standard"\n')
-    cfg.chmod(0o666)
+    cfg.chmod(mode)
     loaded = load_user_config(cfg)
-    assert any("world-writable" in w for w in loaded.warnings)
+    assert any("group- or world-writable" in w for w in loaded.warnings)
+
+
+@pytest.mark.parametrize("mode", [0o660, 0o666])
+def test_suppressions_group_or_world_writable_not_applied(tmp_path, mode):
+    sup_file = tmp_path / "suppressions.toml"
+    later = (date.today() + timedelta(days=30)).isoformat()
+    sup_file.write_text(
+        f'[[suppressions]]\ncheck_id = "sys.mount.tmp"\nreason = "accepted"\nexpires = "{later}"\n'
+    )
+    sup_file.chmod(mode)
+    active, warnings = load_suppressions(sup_file)
+    assert active == []
+    assert any("will NOT be applied" in w and "group- or world-writable" in w for w in warnings)
 
 
 def test_config_allowed_listener_ports_supports_ranges(tmp_path):
@@ -174,6 +188,7 @@ def test_suppression_exact_glob_expired_and_cli_crud(tmp_path):
         f'\n[[suppressions]]\ncheck_id = "old.check"\nreason = "expired"\n'
         f'expires = "{past}"\ncreated = "{created_past}"\n'
     ))
+    sup_file.chmod(0o600)
 
     listed = cli.invoke(app, ["suppress", "list", "--file", str(sup_file)])
     assert listed.exit_code == 0
@@ -200,6 +215,7 @@ def test_suppressions_in_outputs_fail_on_diff_and_db_unchanged(tmp_path):
     sup_file.write_text(
         f'[[suppressions]]\ncheck_id = "sys.mount.tmp"\nreason = "accepted"\nexpires = "{later}"\n'
     )
+    sup_file.chmod(0o600)
 
     f = check("system_inspector", target, "sys.mount.tmp", "/tmp", "fail",
               title="/tmp missing noexec", description="desc", severity="medium")

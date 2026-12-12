@@ -85,8 +85,8 @@ def _check_world_writable(path: Path) -> str | None:
         mode = path.stat().st_mode
     except OSError:
         return None
-    if mode & stat.S_IWOTH:
-        return f"Warning: config file is world-writable ({oct(stat.S_IMODE(mode))}): {path}"
+    if mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return f"Warning: config file is group- or world-writable ({oct(stat.S_IMODE(mode))}): {path}"
     return None
 
 
