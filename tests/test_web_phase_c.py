@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from cybermirror import __version__
 from cybermirror.cli.main import app
 from cybermirror.core.engine import AuditEngine
-from cybermirror.core.models import AuditResult
+from cybermirror.core.models import AuditResult, ModuleMetadata
 from cybermirror.core.output import render
 from cybermirror.modules.web_inspector import scanner as web_scanner
 from cybermirror.modules.web_inspector.scanner import WebSecurityInspector, inspect_headers, inspect_tls
@@ -355,20 +355,21 @@ def test_crawl_requires_deep_profile_and_respects_limits():
 
     server, url = _start_server(CrawlHandler)
     try:
-        checks = _by_id(WebSecurityInspector(
+        items = WebSecurityInspector(
             profile="deep",
             crawl=True,
             crawl_max_depth=1,
             crawl_max_requests=2,
             crawl_delay=0.0,
-        ).scan(url))
+        ).scan(url)
     finally:
         server.shutdown()
         server.server_close()
 
-    assert checks["web.crawl_summary"].status == "pass"
-    assert "Crawled 2 page(s)" in checks["web.crawl_summary"].detail
-    assert "skipped 1 cross-origin" in checks["web.crawl_summary"].detail
+    assert "web.crawl_summary" not in _by_id(items)
+    crawl = next(item for item in items if isinstance(item, ModuleMetadata) and item.key == "crawl")
+    assert crawl.value["pages_requested"] == 2
+    assert crawl.value["skipped_cross_origin"] == 1
     assert not any(hit.startswith("POST:") for hit in hits)
 
 
@@ -506,3 +507,38 @@ def test_safe_remediations_and_elementwise_cookie_truncation():
     assert "max-age=300" in checks["web.strict_transport_security_missing"].finding.remediation
     assert "Report-Only" in checks["web.content_security_policy_missing"].finding.remediation
 
+
+
+def test_crawl_summary_is_report_metadata_not_a_finding():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b'<a href="/next">n</a>' if self.path == "/" else b"end")
+
+        def log_message(self, *_args):
+            pass
+
+    server, url = _start_server(Handler)
+    try:
+        engine = AuditEngine()
+        engine.register(WebSecurityInspector(profile="deep", crawl=True, crawl_delay=0.0))
+        result = engine.run(url)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not any(item.check_id == "web.crawl_summary" for item in result.check_results)
+    assert not any(item.check_id == "web.crawl_summary" for item in result.findings)
+    crawl = result.metadata["web_inspector"]["crawl"]
+    assert crawl["status"] == "completed" and crawl["pages_requested"] == 2
+    assert "REPORT METADATA" in render(result, "text")
+    assert "web_inspector.crawl" in render(result, "text")
+    assert "## Report metadata" in render(result, "md")
+    assert json.loads(render(result, "json"))["metadata"]["web_inspector"]["crawl"]["pages_requested"] == 2
+    first = json.loads(render(result, "jsonl").splitlines()[0])
+    assert first["type"] == "report_metadata" and first["metadata"]["web_inspector"]["crawl"]["errors"] == 0
+    sarif = json.loads(render(result, "sarif"))
+    assert sarif["runs"][0]["properties"]["metadata"]["web_inspector"]["crawl"]["status"] == "completed"
+    assert AuditResult.model_validate_json(result.model_dump_json()).metadata == result.metadata

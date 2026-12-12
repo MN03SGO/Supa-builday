@@ -13,7 +13,7 @@ import httpx
 
 from cybermirror import __version__
 from cybermirror.core.checks import check
-from cybermirror.core.models import CheckResult, ModuleIssue
+from cybermirror.core.models import CheckResult, ModuleIssue, ModuleMetadata
 from cybermirror.core.output import sanitize_text
 from cybermirror.core.scope import ScopeError, check_scope
 
@@ -760,7 +760,7 @@ def _crawl_same_origin(
     max_depth: int,
     max_requests: int,
     min_delay: float,
-) -> CheckResult:
+) -> ModuleMetadata:
     origin = _origin(start_url)
     visited = {start_url}
     queue: deque[tuple[str, int]] = deque()
@@ -813,13 +813,15 @@ def _crawl_same_origin(
             requests_made += 1
             errors += 1
 
-    detail = (f"Crawled {requests_made} page(s) (max {max_requests}, depth {max_depth}); "
-              f"skipped {skipped_origin} cross-origin, {skipped_scope} out-of-scope")
-    if errors:
-        detail += f", {errors} error(s)"
-    return check(MODULE, start_url, "web.crawl_summary", "crawl", "pass",
-                 title="Same-origin crawl summary", severity="informational", confidence="high",
-                 detail=detail, verify=f"cybermirror scan --profile deep --crawl {start_url}")
+    return ModuleMetadata(key="crawl", value={
+        "status": "completed",
+        "pages_requested": requests_made,
+        "max_requests": max_requests,
+        "max_depth": max_depth,
+        "skipped_cross_origin": skipped_origin,
+        "skipped_out_of_scope": skipped_scope,
+        "errors": errors,
+    })
 
 
 class WebSecurityInspector:
@@ -861,11 +863,11 @@ class WebSecurityInspector:
     def _http_timeout(self) -> httpx.Timeout:
         return httpx.Timeout(connect=self.timeout, read=self.timeout, write=self.timeout, pool=self.timeout)
 
-    def scan(self, target: str) -> list[CheckResult | ModuleIssue]:
+    def scan(self, target: str) -> list[CheckResult | ModuleIssue | ModuleMetadata]:
         target = validate_url(target)
         is_http = urlsplit(target).scheme == "http"
         is_deep = self.profile == "deep"
-        results: list[CheckResult | ModuleIssue] = []
+        results: list[CheckResult | ModuleIssue | ModuleMetadata] = []
         if not is_http:
             results.extend(inspect_tls(target, self.timeout, deep=is_deep,
                                        warn_days=self.cert_warn_days, critical_days=self.cert_critical_days))
@@ -1032,7 +1034,7 @@ class WebSecurityInspector:
                                      detail="HTTP response unavailable", verify=f"curl -sI {target}", references=REDIRECT_REFS))
             results.extend(inspect_headers(target, None))
             if self.crawl:
-                results.append(check(MODULE, target, "web.crawl_summary", "crawl", "unknown",
-                                     detail="HTTP response unavailable"))
+                results.append(ModuleMetadata(key="crawl", value={"status": "not run",
+                                                                  "reason": "HTTP response unavailable"}))
         del request_failed
         return results

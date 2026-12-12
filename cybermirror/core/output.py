@@ -39,6 +39,19 @@ def _sanitize_json_obj(obj):
     return obj
 
 
+def _format_metadata_value(value) -> str:
+    if isinstance(value, dict):
+        return "; ".join(f"{key}: {_format_metadata_value(item)}" for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return ", ".join(_format_metadata_value(item) for item in value)
+    return str(value)
+
+
+def _metadata_entries(result: AuditResult) -> list[tuple[str, str]]:
+    return [(f"{module}.{key}", _format_metadata_value(value))
+            for module, entries in result.metadata.items() for key, value in entries.items()]
+
+
 def render(
     result: AuditResult,
     output_format: str,
@@ -95,6 +108,9 @@ def render(
                         "status": item.status,
                         "check": item.model_dump(mode="json"),
                     }), ensure_ascii=False))
+        if result.metadata:
+            lines.insert(0, json.dumps(_sanitize_json_obj({"type": "report_metadata", "target": result.target,
+                                                           "metadata": result.metadata}), ensure_ascii=False))
         if result.test_root is not None:
             lines.insert(0, json.dumps(_sanitize_json_obj({"type": "audit_metadata", "target": result.target,
                                                            "test_root": result.test_root, "warning": warning}),
@@ -142,6 +158,8 @@ def render(
                 run["properties"] = {"test_root": sanitize_text(result.test_root), "target": sanitize_text(result.target)}
             success = not result.errors and all(module.status != "error" for module in result.module_runs)
             run["invocations"] = [{"executionSuccessful": success, "toolExecutionNotifications": notifications}]
+        if result.metadata:
+            payload["runs"][0].setdefault("properties", {})["metadata"] = _sanitize_json_obj(result.metadata)
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     if output_format == "md":
@@ -169,6 +187,10 @@ def render(
             lines.extend(["## Unknown checks", ""])
             lines.extend(f"- {_escape_markdown(item.check_id)} ({_escape_markdown(item.subject)}): {_escape_markdown(item.detail)}"
                          for item in unknown)
+            lines.append("")
+        if result.metadata:
+            lines.extend(["## Report metadata", ""])
+            lines.extend(f"- {_escape_markdown(key)}: {_escape_markdown(value)}" for key, value in _metadata_entries(result))
         return "\n".join(lines).rstrip()
 
     if output_format != "text":
@@ -206,4 +228,7 @@ def render(
         lines.append("\nUNKNOWN CHECKS")
         lines.extend(f"  - {_escape_inline(item.check_id)} ({_escape_inline(item.subject)}): {_escape_inline(item.detail)}"
                      for item in unknown)
+    if result.metadata:
+        lines.append("\nREPORT METADATA")
+        lines.extend(f"  - {_escape_inline(key)}: {_escape_inline(value)}" for key, value in _metadata_entries(result))
     return "\n".join(lines)
