@@ -51,13 +51,19 @@ def test_only_failures_are_rendered_as_findings(tmp_path, fmt):
     report = AuditResult(target=target, findings=[failed.finding], check_results=[passed, unknown, failed])
     path = tmp_path / "report.json"
     path.write_text(report.model_dump_json())
-    result = CliRunner().invoke(app, ["report", str(path), "--format", fmt])
+    args = ["report", str(path), "--format", fmt]
+    if fmt == "jsonl":
+        args.append("--include-results")
+    result = CliRunner().invoke(app, args)
     assert result.exit_code == 0
-    assert "SECRET_PASS_MARKER" not in result.stdout and "SECRET_UNKNOWN_MARKER" in result.stdout
+    assert "SECRET_PASS_MARKER" not in result.stdout or fmt == "jsonl"
+    assert "SECRET_UNKNOWN_MARKER" in result.stdout
     assert "Failure marker" in result.stdout or '"ruleId": "fail.check"' in result.stdout
     if fmt == "jsonl":
         records = [json.loads(line) for line in result.stdout.splitlines()]
-        assert len(records) == 2 and records[1]["type"] == "check_unknown"
+        assert records[0]["type"] == "finding"
+        assert {r["type"] for r in records[1:]} == {"check_result"}
+        assert {r["status"] for r in records[1:]} == {"pass", "unknown"}
 
 
 def test_system_permissions_use_same_identity_for_pass_fail_and_unknown(monkeypatch, tmp_path):
