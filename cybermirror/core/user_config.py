@@ -1,0 +1,177 @@
+"""Strict TOML user configuration with source tracking and precedence."""
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import stat
+import tomllib
+from typing import Any
+
+VALID_PROFILES = ("basic", "standard", "deep")
+VALID_SEVERITIES = ("informational", "low", "medium", "high", "critical")
+
+ALLOWED_KEYS: dict[str, str] = {
+    "profile": "str",
+    "fail_on": "str",
+    "db": "str",
+    "scope": "str",
+    "service_shell_exceptions": "list_str",
+    "suid_baseline": "list_str",
+    "allowed_listener_ports": "list_int",
+    "allowed_listener_processes": "list_str",
+    "walk_pruned_names": "list_str",
+    "walk_max_entries": "int",
+    "walk_max_seconds": "float",
+}
+
+DEFAULTS: dict[str, Any] = {
+    "profile": "standard",
+    "fail_on": None,
+    "db": None,
+    "scope": None,
+    "service_shell_exceptions": [],
+    "suid_baseline": [],
+    "allowed_listener_ports": [],
+    "allowed_listener_processes": [],
+    "walk_pruned_names": [],
+    "walk_max_entries": 2000000,
+    "walk_max_seconds": 120.0,
+}
+
+ENV_MAP: dict[str, str] = {
+    "profile": "CYBERMIRROR_PROFILE",
+    "fail_on": "CYBERMIRROR_FAIL_ON",
+    "db": "CYBERMIRROR_DB",
+    "scope": "CYBERMIRROR_SCOPE",
+    "walk_max_entries": "CYBERMIRROR_WALK_MAX_ENTRIES",
+    "walk_max_seconds": "CYBERMIRROR_WALK_MAX_SECONDS",
+}
+
+
+class UserConfigError(ValueError):
+    """Invalid user configuration file or value."""
+
+
+@dataclass
+class LoadedConfig:
+    path: Path
+    values: dict[str, Any]
+    sources: dict[str, str]
+    warnings: list[str]
+
+
+def default_config_path() -> Path:
+    override = os.environ.get("CYBERMIRROR_CONFIG")
+    if override:
+        return Path(override).expanduser()
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+    return base / "cybermirror" / "config.toml"
+
+
+def _find_key_line(text: str, key: str) -> int | None:
+    pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        if pattern.match(raw):
+            return lineno
+    return None
+
+
+def _check_world_writable(path: Path) -> str | None:
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return None
+    if mode & stat.S_IWOTH:
+        return f"Warning: config file is world-writable ({oct(stat.S_IMODE(mode))}): {path}"
+    return None
+
+
+def _validate_value(key: str, value: Any, path: Path, text: str) -> Any:
+    expected = ALLOWED_KEYS[key]
+    line = _find_key_line(text, key)
+    loc = f" on line {line}" if line else ""
+    if expected == "str":
+        if not isinstance(value, str) or not value.strip():
+            raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected non-empty string")
+        if key == "profile" and value not in VALID_PROFILES:
+            raise UserConfigError(f"Invalid value for 'profile'{loc} in {path}: must be one of {', '.join(VALID_PROFILES)}")
+        if key == "fail_on" and value not in VALID_SEVERITIES:
+            raise UserConfigError(f"Invalid value for 'fail_on'{loc} in {path}: must be one of {', '.join(VALID_SEVERITIES)}")
+        return value.strip()
+    if expected == "int":
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected positive integer")
+        return value
+    if expected == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected positive number")
+        return float(value)
+    if expected == "list_str":
+        if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
+            raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected list of non-empty strings")
+        return [item.strip() for item in value]
+    if expected == "list_int":
+        if not isinstance(value, list) or any(isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 65535 for item in value):
+            raise UserConfigError(f"Invalid value for '{key}'{loc} in {path}: expected list of ports (1-65535)")
+        return list(value)
+    return value
+
+
+def load_user_config(path: Path | None = None, cli_overrides: dict[str, Any] | None = None) -> LoadedConfig:
+    """Load config with precedence: CLI > environment > config.toml > defaults."""
+    cfg_path = path if path is not None else default_config_path()
+    values = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
+    sources = {k: "default" for k in DEFAULTS}
+    warnings: list[str] = []
+
+    if cfg_path.exists():
+        warning = _check_world_writable(cfg_path)
+        if warning:
+            warnings.append(warning)
+        try:
+            text = cfg_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise UserConfigError(f"Cannot read config file {cfg_path}: {exc}") from exc
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise UserConfigError(f"Invalid TOML in {cfg_path}: {exc}") from exc
+        for key, raw_value in data.items():
+            if key not in ALLOWED_KEYS:
+                line = _find_key_line(text, key)
+                loc = f"line {line}" if line else "unknown line"
+                raise UserConfigError(f"Unknown configuration key '{key}' on {loc} in {cfg_path}")
+            values[key] = _validate_value(key, raw_value, cfg_path, text)
+            sources[key] = f"config:{cfg_path}"
+
+    for key, env_name in ENV_MAP.items():
+        env_val = os.environ.get(env_name)
+        if env_val is None or env_val == "":
+            continue
+        if key in ("profile",) and env_val not in VALID_PROFILES:
+            raise UserConfigError(f"Invalid {env_name}: must be one of {', '.join(VALID_PROFILES)}")
+        if key in ("fail_on",) and env_val not in VALID_SEVERITIES:
+            raise UserConfigError(f"Invalid {env_name}: must be one of {', '.join(VALID_SEVERITIES)}")
+        if key == "walk_max_entries":
+            if not env_val.isdecimal() or int(env_val) < 1:
+                raise UserConfigError(f"Invalid {env_name}: expected positive integer")
+            values[key] = int(env_val)
+        elif key == "walk_max_seconds":
+            try:
+                parsed = float(env_val)
+            except ValueError as exc:
+                raise UserConfigError(f"Invalid {env_name}: expected positive number") from exc
+            if parsed <= 0:
+                raise UserConfigError(f"Invalid {env_name}: expected positive number")
+            values[key] = parsed
+        else:
+            values[key] = env_val
+        sources[key] = f"env:{env_name}"
+
+    if cli_overrides:
+        for key, val in cli_overrides.items():
+            if val is not None and key in values:
+                values[key] = val
+                sources[key] = "cli"
+
+    return LoadedConfig(path=cfg_path, values=values, sources=sources, warnings=warnings)
