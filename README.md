@@ -28,7 +28,7 @@ Todo funciona localmente: no hay cuentas, telemetría ni servicios externos. El 
 
 ## Instalación
 
-Requisitos: Linux, Python 3.10 o superior y `pip`. Algunas comprobaciones usan herramientas del sistema cuando están disponibles (`ss`, `sshd`, `ufw`, `nft`, `iptables`, `aa-status`, `getenforce`, `auditctl`, `apt`); si faltan, la comprobación queda `unknown`.
+Requisitos: Linux, Python 3.11 o superior y `pip`. Algunas comprobaciones usan herramientas del sistema cuando están disponibles (`ss`, `sshd`, `ufw`, `nft`, `iptables`, `aa-status`, `getenforce`, `auditctl`, `apt`); si faltan, la comprobación queda `unknown`.
 
 ```bash
 git clone https://github.com/MN03SGO/Supa-builday.git
