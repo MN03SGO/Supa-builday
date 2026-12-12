@@ -202,5 +202,11 @@ def load_user_config(path: Path | None = None, cli_overrides: dict[str, Any] | N
                 values[key] = val
                 sources[key] = "cli"
 
+    if values["cert_critical_days"] > values["cert_warn_days"]:
+        raise UserConfigError(
+            f"Invalid certificate thresholds in {cfg_path}: cert_critical_days ({values['cert_critical_days']}) "
+            f"must not exceed cert_warn_days ({values['cert_warn_days']})"
+        )
+
     return LoadedConfig(path=cfg_path, values=values, sources=sources, warnings=warnings)
 
