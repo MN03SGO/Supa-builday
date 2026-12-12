@@ -12,6 +12,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ### Añadido
 
+- La línea base SUID/SGID por defecto acepta `chrome-sandbox` (bajo `/opt` o `/usr/share`), `nvidia-modprobe` y `spice-client-glib-usb-acl-helper` cuando pertenecen a un paquete dpkg.
 - Con `--follow-redirects` desde una URL `http://`, las comprobaciones TLS se ejecutan también sobre la URL final si es HTTPS y está dentro del scope.
 
 ## [0.2.0] - 2026-12-12

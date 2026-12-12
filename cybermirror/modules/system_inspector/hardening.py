@@ -29,6 +29,14 @@ DEFAULT_SUID = frozenset({
     "/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/lib/xorg/Xorg.wrap",
     "/usr/lib/openssh/ssh-keysign", "/usr/lib/dbus-1.0/dbus-daemon-launch-helper",
 })
+# Part of the default baseline only when dpkg confirms a package owns the file; an unowned or
+# unverifiable copy is still reported. VirtualBox helpers are deliberately not listed (stay low).
+PACKAGED_SUID_BASELINE = (
+    "/opt/*/chrome-sandbox",
+    "/usr/share/*/chrome-sandbox",
+    "/usr/*/nvidia-modprobe",
+    "/usr/*/spice-client-glib-usb-acl-helper",
+)
 DEFAULT_SERVICE_ACCOUNTS = frozenset({"postgres", "sync", "shutdown", "halt"})
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "glusterfs", "fuse.sshfs", "sshfs"}
 PRUNED_NAMES = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", ".cargo", "target"})
@@ -1406,6 +1414,16 @@ def walk_offenders(ctx, index):
             raise Inconclusive(f"Inspected {count} entries; {traversal_note}")
         return [], f"Inspected {count} entries; no unsafe {kind} found"
     owners, complete, reason = ctx.package_owners(affected) if index == 0 else ({}, True, "")
+    accepted = 0
+    if index == 0 and ctx.allowlist is None:
+        packaged = [path for path in affected if path in owners and matches_any(path, PACKAGED_SUID_BASELINE)]
+        accepted = len(packaged)
+        affected = [path for path in affected if path not in packaged]
+        if not affected:
+            if incomplete:
+                raise Inconclusive(f"Inspected {count} entries; {traversal_note}")
+            return [], (f"Inspected {count} entries; no unsafe {kind} found; "
+                        f"{accepted} packaged baseline file(s) accepted")
     offenders = []
     for path in affected:
         notes = [traversal_note] if traversal_note else []

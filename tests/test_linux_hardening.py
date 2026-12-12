@@ -1522,3 +1522,50 @@ def test_walk_pruned_names_from_config_skip_directories(lab):
     assert [item.status for item in pruned.values()] == ["pass"]
     with pytest.raises(ValueError, match="single path components"):
         SystemSecurityInspector(root=root, runner=runner, pruned_names=("a/b",))
+
+
+def test_packaged_suid_helpers_join_the_default_baseline_only_when_dpkg_owns_them(lab, tmp_path):
+    root, runner = lab
+    packaged = ["/opt/google/chrome/chrome-sandbox", "/usr/share/code/chrome-sandbox", "/usr/bin/nvidia-modprobe",
+                "/usr/libexec/spice-client-glib-usb-acl-helper"]
+    for path in packaged:
+        put(root, path, "fixture", 0o4755)
+    put(root, "/opt/vendor/chrome-sandbox", "fixture", 0o4755)          # same name, no package
+    put(root, "/usr/lib/virtualbox/VBoxHeadless", "fixture", 0o4755)    # packaged, not in the baseline
+    put(root, "/var/lib/dpkg/info/helpers.list", "\n".join(packaged) + "\n")
+    put(root, "/var/lib/dpkg/info/virtualbox.list", "/usr/lib/virtualbox/VBoxHeadless\n")
+
+    items = _by_subject(_audit(root, runner).check_results, "sys.files.unexpected_suid_sgid")
+    assert set(items) == {"/opt/vendor/chrome-sandbox", "/usr/lib/virtualbox/VBoxHeadless"}
+    assert items["/opt/vendor/chrome-sandbox"].severity.value == "high"
+    assert items["/usr/lib/virtualbox/VBoxHeadless"].severity.value == "low"
+    assert "package: virtualbox" in items["/usr/lib/virtualbox/VBoxHeadless"].evidence
+
+    (root / "opt/vendor/chrome-sandbox").unlink()
+    (root / "usr/lib/virtualbox/VBoxHeadless").unlink()
+    passed = list(_by_subject(_audit(root, runner).check_results, "sys.files.unexpected_suid_sgid").values())
+    assert [item.status for item in passed] == ["pass"]
+    assert "4 packaged baseline file(s) accepted" in passed[0].evidence
+
+    # A custom allowlist replaces the whole default baseline, including the packaged helpers.
+    allowlist = tmp_path / "suid.txt"
+    allowlist.write_text("/usr/bin/passwd\n", encoding="utf-8")
+    custom = _by_subject(_audit(root, runner, suid_allowlist=allowlist).check_results, "sys.files.unexpected_suid_sgid")
+    assert set(custom) == set(packaged)
+    assert all(item.severity.value == "low" for item in custom.values())
+
+
+def test_packaged_baseline_does_not_hide_files_with_unknown_origin(lab, monkeypatch):
+    root, runner = lab
+    put(root, "/usr/bin/nvidia-modprobe", "fixture", 0o4755)
+    blocked = put(root, "/var/lib/dpkg/info/nvidia.list", "/usr/bin/nvidia-modprobe\n")
+    original = open
+
+    def denied(file, *args, **kwargs):
+        if Path(file) == blocked:
+            raise PermissionError("fixture package list denied")
+        return original(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", denied)
+    items = _by_subject(_audit(root, runner).check_results, "sys.files.unexpected_suid_sgid")
+    assert items["/usr/bin/nvidia-modprobe"].severity.value == "medium"
