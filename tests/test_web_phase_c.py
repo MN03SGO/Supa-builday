@@ -542,3 +542,106 @@ def test_crawl_summary_is_report_metadata_not_a_finding():
     sarif = json.loads(render(result, "sarif"))
     assert sarif["runs"][0]["properties"]["metadata"]["web_inspector"]["crawl"]["status"] == "completed"
     assert AuditResult.model_validate_json(result.model_dump_json()).metadata == result.metadata
+
+
+GOOD_FINAL_HEADERS = [
+    ("Content-Type", "text/html"),
+    ("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'"),
+    ("Permissions-Policy", "camera=()"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Set-Cookie", "sid=1; Secure; HttpOnly; SameSite=Lax"),
+    ("Cache-Control", "no-store"),
+]
+
+
+def _redirect_server(routes):
+    """routes: path -> (status, headers)."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, headers = routes.get(self.path, (404, []))
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.end_headers()
+            if status == 200:
+                self.wfile.write(b"<html>ok</html>")
+
+        def log_message(self, *_args):
+            pass
+
+    return _start_server(Handler)
+
+
+def test_followed_redirect_evaluates_headers_and_cookies_on_final_response():
+    server, base = _redirect_server({
+        "/": (302, [("Location", "/step"), ("Set-Cookie", "tracker=1")]),
+        "/step": (301, [("Location", "/final")]),
+        "/final": (200, GOOD_FINAL_HEADERS),
+    })
+    try:
+        items = WebSecurityInspector(follow_redirects=True).scan(base)
+    finally:
+        server.shutdown()
+        server.server_close()
+    checks = _by_id(items)
+    for ident in ("web.content_security_policy_missing", "web.permissions_policy_missing", "web.framing_missing",
+                  "web.referrer_policy_missing", "web.x_content_type_options_missing", "web.cookies_insecure",
+                  "web.cookies_cache_control"):
+        assert checks[ident].status == "pass", (ident, checks[ident].detail)
+    meta = next(item for item in items if isinstance(item, ModuleMetadata) and item.key == "redirects")
+    assert meta.value["chain"] == [base, base + "step", base + "final"]
+    assert meta.value["final_url"] == base + "final" and meta.value["final_status"] == 200
+
+
+def test_unfollowed_redirect_keeps_cookie_check_but_skips_page_checks():
+    server, base = _redirect_server({"/": (302, [("Location", "/final"), ("Set-Cookie", "tracker=1")])})
+    try:
+        items = WebSecurityInspector(follow_redirects=False).scan(base)
+    finally:
+        server.shutdown()
+        server.server_close()
+    checks = _by_id(items)
+    assert checks["web.cookies_insecure"].status == "fail"
+    for ident in ("web.content_security_policy_missing", "web.permissions_policy_missing",
+                  "web.framing_missing", "web.cookies_cache_control"):
+        assert (checks[ident].status, checks[ident].detail) == ("unknown", "redirect response")
+    meta = next(item for item in items if isinstance(item, ModuleMetadata) and item.key == "redirects")
+    assert meta.value["chain"] == [base] and meta.value["final_status"] == 302 and meta.value["followed"] is False
+
+
+def test_stopped_redirect_chain_does_not_evaluate_page_checks_on_3xx():
+    server, base = _redirect_server({
+        "/": (302, [("Location", "/loop")]),
+        "/loop": (302, [("Location", "/")]),
+    })
+    try:
+        checks = _by_id(WebSecurityInspector(follow_redirects=True).scan(base))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert checks["web.http_to_https_redirect"].status == "fail"
+    for ident in ("web.content_security_policy_missing", "web.permissions_policy_missing",
+                  "web.framing_missing", "web.cookies_cache_control"):
+        assert (checks[ident].status, checks[ident].detail) == ("unknown", "redirect response")
+
+
+def test_unreachable_final_hop_marks_header_checks_unknown_and_reports_chain():
+    closed = _closed_port_url().replace("http://", "https://") + "final"
+    server, base = _redirect_server({"/": (308, [("Location", closed)])})
+    try:
+        engine = AuditEngine()
+        engine.register(WebSecurityInspector(follow_redirects=True))
+        result = engine.run(base)
+    finally:
+        server.shutdown()
+        server.server_close()
+    checks = {item.check_id: item for item in result.check_results}
+    assert checks["web.http_to_https_redirect"].status == "pass"
+    for ident in ("web.content_security_policy_missing", "web.cookies_insecure", "web.x_content_type_options_missing"):
+        assert checks[ident].status == "unknown"
+        assert checks[ident].detail.startswith("final response unavailable")
+    redirects = result.metadata["web_inspector"]["redirects"]
+    assert redirects["chain"] == [base, closed] and redirects["final_url"] == closed
+    text = render(result, "text")
+    assert "web_inspector.redirects" in text and closed in text

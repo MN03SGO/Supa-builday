@@ -171,9 +171,9 @@ def _parse_csp(value: str) -> dict[str, list[str]]:
     return directives
 
 
-def _evaluate_hsts(target: str, headers: httpx.Headers | None) -> CheckResult:
+def _evaluate_hsts(target: str, headers: httpx.Headers | None, response_url: str | None = None) -> CheckResult:
     verify = f"curl -sI {target} | grep -i strict-transport-security"
-    if urlsplit(target).scheme != "https":
+    if urlsplit(response_url or target).scheme != "https":
         return check(MODULE, target, "web.strict_transport_security_missing", "strict-transport-security", "unknown",
                      title="Weak or missing HSTS", severity="medium", confidence="high",
                      detail="not applicable over HTTP", verify=verify, references=HSTS_REFS)
@@ -509,20 +509,23 @@ def _evaluate_disclosure(target: str, headers: httpx.Headers | None) -> CheckRes
 
 
 def inspect_headers(target: str, headers: httpx.Headers | None, *, status_code: int | None = None,
-                    follow_redirects: bool = False) -> list[CheckResult]:
-    is_unfollowed_redirect = (
-        headers is not None
-        and not follow_redirects
-        and status_code in (301, 302, 303, 307, 308)
-    )
-    if is_unfollowed_redirect:
+                    follow_redirects: bool = False, response_url: str | None = None,
+                    unavailable_detail: str | None = None) -> list[CheckResult]:
+    """Evaluate the final response; a 3xx (unfollowed or a stopped chain) skips page-level checks."""
+    del follow_redirects  # A followed chain never ends on a 3xx unless it was stopped.
+    if headers is None and unavailable_detail:
+        return [item.model_copy(update={"detail": unavailable_detail}) if item.status == "unknown" else item
+                for item in inspect_headers(target, None)]
+    hsts_url = response_url or target
+    is_redirect_response = headers is not None and status_code in (301, 302, 303, 307, 308)
+    if is_redirect_response:
         def redirect_unknown(ident, subject, title, severity, verify, refs):
             return check(MODULE, target, ident, subject, "unknown", title=title,
                          severity=severity, confidence="high",
                          detail="redirect response", verify=verify, references=refs)
 
         results = [
-            _evaluate_hsts(target, headers),
+            _evaluate_hsts(target, headers, hsts_url),
             redirect_unknown("web.content_security_policy_missing", "content-security-policy",
                              "Weak or missing Content-Security-Policy", "medium",
                              f"curl -sI {target} | grep -i content-security-policy", CSP_REFS),
@@ -543,7 +546,7 @@ def inspect_headers(target: str, headers: httpx.Headers | None, *, status_code: 
         ]
         return results
     results = [
-        _evaluate_hsts(target, headers),
+        _evaluate_hsts(target, headers, hsts_url),
         _evaluate_csp(target, headers),
         _evaluate_permissions_policy(target, headers),
         _evaluate_referrer_policy(target, headers),
@@ -738,6 +741,19 @@ def _normalize_hop_url(current_url: str, location: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc, parts.path or "/", parts.query, ""))
 
 
+class _ClosingStream:
+    """Close a streamed response entered manually so connection errors can be told apart."""
+
+    def __init__(self, stream) -> None:
+        self.stream = stream
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return self.stream.__exit__(*exc_info)
+
+
 class _LinkExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -894,8 +910,20 @@ class WebSecurityInspector:
             ) as client:
                 visited = {current_url}
                 hops = 0
+                final_unavailable = None
                 while True:
-                    with client.stream("GET", current_url) as response:
+                    try:
+                        stream = client.stream("GET", current_url)
+                        response = stream.__enter__()
+                    except httpx.HTTPError as exc:
+                        if hops == 0:
+                            raise
+                        # The original response was obtained; only the final hop is missing.
+                        final_unavailable = f"final response unavailable ({type(exc).__name__})"
+                        final_response_headers = None
+                        final_status = None
+                        break
+                    with _ClosingStream(stream):
                         final_response_headers = response.headers
                         final_status = response.status_code
                         final_http_version = response.http_version
@@ -957,7 +985,7 @@ class WebSecurityInspector:
                         was_permanent = response.status_code in (301, 308)
                         current_url = next_url
                         hops += 1
-                        if urlsplit(current_url).scheme == "https" and is_http:
+                        if urlsplit(current_url).scheme == "https" and is_http and redirect_check is None:
                             permanent_https_redirect = was_permanent
                             redirect_check = check(
                                 MODULE, target, "web.http_to_https_redirect", "redirect", "pass",
@@ -965,7 +993,6 @@ class WebSecurityInspector:
                                 detail=f"Redirected to HTTPS in {hops} hop(s): {' -> '.join(_safe_clip(u, 80) for u in redirect_chain)}",
                                 verify=f"curl -sIL --max-redirs 5 {target}", references=REDIRECT_REFS,
                             )
-                            break
 
                 http_sev = "low" if (is_http and permanent_https_redirect) else "medium"
                 http_ev = "redirects to HTTPS" if (is_http and permanent_https_redirect) else "Scheme: http"
@@ -990,23 +1017,31 @@ class WebSecurityInspector:
                         verify=f"curl -sIL --max-redirs 5 {target}", references=REDIRECT_REFS,
                     )
 
-                detail = f"Status: {final_status}; HTTP version: {final_http_version}"
+                detail = f"Status: {final_status if final_status is not None else 'unavailable'}; HTTP version: {final_http_version}"
                 if len(redirect_chain) > 1:
                     detail += f"; final URL: {_safe_clip(current_url, 120)}; chain: {' -> '.join(_safe_clip(u, 80) for u in redirect_chain)}"
+                if final_unavailable:
+                    detail += f"; {final_unavailable}"
                 if final_truncated:
                     detail += f"; response truncated at {self.max_response_bytes} bytes"
                 results.append(check(MODULE, target, "web.http_response", "response", "pass",
                                      detail=detail, verify=f"curl -sI {target}", references=HTTP_REFS))
+                results.append(ModuleMetadata(key="redirects", value={
+                    "chain": [_safe_clip(url, MAX_URL_LENGTH) for url in redirect_chain],
+                    "final_url": _safe_clip(current_url, MAX_URL_LENGTH),
+                    "final_status": final_status,
+                    "followed": self.follow_redirects,
+                    **({"final_response": final_unavailable} if final_unavailable else {}),
+                }))
                 if redirect_check is not None:
                     results.append(redirect_check)
-                header_target = target
-                results.extend(inspect_headers(header_target, final_response_headers,
-                                               status_code=final_status, follow_redirects=self.follow_redirects))
+                results.extend(inspect_headers(target, final_response_headers, status_code=final_status,
+                                               response_url=current_url, unavailable_detail=final_unavailable))
 
-                if self.crawl:
+                if self.crawl and final_response_headers is not None:
                     results.append(_crawl_same_origin(
                         client=client,
-                        start_url=target,
+                        start_url=current_url,
                         initial_body=final_body,
                         initial_content_type=final_content_type,
                         scope=self.scope,
@@ -1014,6 +1049,9 @@ class WebSecurityInspector:
                         max_requests=self.crawl_max_requests,
                         min_delay=self.crawl_delay,
                     ))
+                elif self.crawl:
+                    results.append(ModuleMetadata(key="crawl", value={"status": "not run",
+                                                                      "reason": final_unavailable}))
         except httpx.HTTPError as exc:
             request_failed = True
             results.insert(0, check(
