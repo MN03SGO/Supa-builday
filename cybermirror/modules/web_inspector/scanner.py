@@ -891,6 +891,7 @@ class WebSecurityInspector:
         current_url = target
         redirect_chain: list[str] = [target]
         permanent_https_redirect = False
+        all_hops_permanent = True
         final_response_headers: httpx.Headers | None = None
         final_status: int | None = None
         final_http_version: str | None = None
@@ -982,11 +983,12 @@ class WebSecurityInspector:
                             break
                         visited.add(next_url)
                         redirect_chain.append(next_url)
-                        was_permanent = response.status_code in (301, 308)
+                        # Only a chain made entirely of 301/308 hops is a permanent redirect.
+                        all_hops_permanent &= response.status_code in (301, 308)
                         current_url = next_url
                         hops += 1
                         if urlsplit(current_url).scheme == "https" and is_http and redirect_check is None:
-                            permanent_https_redirect = was_permanent
+                            permanent_https_redirect = all_hops_permanent
                             redirect_check = check(
                                 MODULE, target, "web.http_to_https_redirect", "redirect", "pass",
                                 title="HTTP does not redirect to HTTPS", severity="medium", confidence="high",
