@@ -1101,6 +1101,100 @@ def test_unmappable_ufw_allow_rule_does_not_assume_block(lab):
     assert "not reachable" not in result.evidence
 
 
+def test_ufw_parser_supports_multiport_ranges_protocols_and_v6(lab):
+    root, runner = lab
+    put(root, "/etc/default/ufw", "IPV6=yes\n")
+    runner.ss += (
+        'LISTEN 0 128 0.0.0.0:139 0.0.0.0:* users:(("smbd",pid=10,fd=1))\n'
+        'LISTEN 0 128 0.0.0.0:1720 0.0.0.0:* users:(("kdeconnectd",pid=11,fd=2))\n'
+        'LISTEN 0 128 0.0.0.0:53 0.0.0.0:* users:(("dnsmasq",pid=12,fd=3))\n'
+        'LISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=13,fd=4))\n'
+        'LISTEN 0 128 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=14,fd=5))\n'
+    )
+    runner.ufw += (
+        "\nTo                         Action      From\n"
+        "--                         ------      ----\n"
+        "137,139,445/tcp            ALLOW IN    Anywhere\n"
+        "1714:1764/tcp              ALLOW IN    Anywhere\n"
+        "53/udp                     ALLOW IN    Anywhere\n"
+        "22/tcp (v6)                ALLOW IN    Anywhere (v6)\n"
+    )
+    result = _listener_result(root, runner)
+    assert result.status == "fail" and result.severity.value == "medium"
+    lines = result.evidence.splitlines()
+    assert any("0.0.0.0:139 smbd" in line and "not reachable" not in line for line in lines)
+    assert any("0.0.0.0:1720 kdeconnectd" in line and "not reachable" not in line for line in lines)
+    assert any("0.0.0.0:53 dnsmasq — listening but not reachable" in line for line in lines)
+    assert any("[::]:22 sshd" in line and "not reachable" not in line for line in lines)
+    assert any("0.0.0.0:5432 postgres — listening but not reachable" in line for line in lines)
+
+
+def test_ufw_restricted_source_does_not_open_to_anywhere(lab):
+    root, runner = lab
+    put(root, "/etc/default/ufw", "IPV6=yes\n")
+    runner.ss += (
+        'LISTEN 0 128 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=9,fd=2))\n'
+        'LISTEN 0 128 0.0.0.0:139 0.0.0.0:* users:(("smbd",pid=10,fd=3))\n'
+    )
+    runner.ufw += (
+        "\nTo                         Action      From\n"
+        "--                         ------      ----\n"
+        "5432/tcp                   ALLOW IN    10.0.0.5\n"
+        "137,139,445/tcp            ALLOW IN    192.168.1.0/24\n"
+    )
+    result = _listener_result(root, runner)
+    assert result.status == "fail" and result.severity.value == "low"
+    lines = result.evidence.splitlines()
+    assert any("0.0.0.0:5432 postgres — restricted to 10.0.0.5" in line for line in lines)
+    assert any("0.0.0.0:139 smbd — restricted to 192.168.1.0/24" in line for line in lines)
+
+
+def test_ufw_application_profiles_resolve_from_applications_d(lab):
+    root, runner = lab
+    put(root, "/etc/default/ufw", "IPV6=yes\n")
+    put(root, "/etc/ufw/applications.d/openssh-server", "[OpenSSH]\ntitle=SSH\nports=22/tcp\n")
+    put(root, "/etc/ufw/applications.d/samba", "[Samba]\ntitle=Samba\nports=137,138/udp|139,445/tcp\n")
+    runner.ss += (
+        'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=8,fd=1))\n'
+        'LISTEN 0 128 0.0.0.0:445 0.0.0.0:* users:(("smbd",pid=9,fd=2))\n'
+        'LISTEN 0 128 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=10,fd=3))\n'
+    )
+    runner.ufw += (
+        "\nTo                         Action      From\n"
+        "--                         ------      ----\n"
+        "OpenSSH                    ALLOW IN    Anywhere\n"
+        "Samba                      ALLOW IN    192.168.1.0/24\n"
+    )
+    result = _listener_result(root, runner)
+    assert result.status == "fail" and result.severity.value == "medium"
+    lines = result.evidence.splitlines()
+    assert any("0.0.0.0:22 sshd" in line and "not reachable" not in line and "restricted" not in line for line in lines)
+    assert any("0.0.0.0:445 smbd — restricted to 192.168.1.0/24" in line for line in lines)
+    assert any("0.0.0.0:5432 postgres — listening but not reachable" in line for line in lines)
+    assert "Cannot map UFW allow rule" not in result.evidence
+
+
+def test_ufw_unreadable_profile_keeps_rest_of_rules_valid(lab):
+    root, runner = lab
+    put(root, "/etc/default/ufw", "IPV6=yes\n")
+    runner.ss += (
+        'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=8,fd=1))\n'
+        'LISTEN 0 128 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=9,fd=2))\n'
+    )
+    runner.ufw += (
+        "\nTo                         Action      From\n"
+        "--                         ------      ----\n"
+        "UnknownApp                 ALLOW IN    Anywhere\n"
+        "5432/tcp                   ALLOW IN    10.0.0.5\n"
+    )
+    result = _listener_result(root, runner)
+    assert result.status == "fail" and result.severity.value == "medium"
+    lines = result.evidence.splitlines()
+    assert any("Cannot map UFW allow rule to a TCP port: UnknownApp" in line for line in lines)
+    assert any("0.0.0.0:5432 postgres — restricted to 10.0.0.5" in line for line in lines)
+    assert any("0.0.0.0:22 sshd" in line and "not reachable" not in line for line in lines)
+
+
 def test_iptables_drop_recognizes_explicit_allow(lab):
     root, runner = lab
     runner.disabled.update(("ufw", "nft"))
