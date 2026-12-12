@@ -27,7 +27,7 @@ def test_scan_to_diff_without_network(monkeypatch, tmp_path):
     first = runner.invoke(app, args + ["--label", "before"])
     assert first.exit_code == 0, first.output
     assert any(item["check_id"] == "web.content_security_policy_missing" for item in json.loads(first.stdout)["findings"])
-    response_headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
+    response_headers["Content-Security-Policy"] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'"
     second = runner.invoke(app, args + ["--label", "after"])
     assert second.exit_code == 0, second.output
     diff = runner.invoke(app, ["diff", "before", "after", "--db", str(path), "--format", "json"])
@@ -40,7 +40,7 @@ def test_scan_to_diff_without_network(monkeypatch, tmp_path):
 def test_header_regression_is_detected(monkeypatch, tmp_path):
     from cybermirror.modules.web_inspector import scanner
 
-    headers = {"Content-Security-Policy": "frame-ancestors 'none'"}
+    headers = {"Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'"}
     real_client = httpx.Client
     monkeypatch.setattr(scanner.httpx, "Client", lambda **kwargs: real_client(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, headers=headers)), **kwargs))
