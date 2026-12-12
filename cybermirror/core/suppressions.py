@@ -62,6 +62,20 @@ class Suppression:
         return data
 
 
+def writable_warning(path: Path, mode: int | None = None) -> str | None:
+    """Explain why a suppressions file that others can modify is ignored."""
+    if mode is None:
+        try:
+            mode = path.stat().st_mode
+        except OSError:
+            return None
+    if not mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return None
+    return (f"Warning: suppressions file is group- or world-writable ({oct(stat.S_IMODE(mode))}) "
+            f"and will NOT be applied, because other users could hide findings with it: {path}; "
+            f"run chmod go-w {path}")
+
+
 def default_suppressions_path() -> Path:
     override = os.environ.get("CYBERMIRROR_SUPPRESSIONS")
     if override:
@@ -127,11 +141,9 @@ def load_suppressions(path: Path | None = None, today: date | None = None) -> tu
         mode = sup_path.stat().st_mode
     except OSError:
         mode = 0
-    if mode & (stat.S_IWGRP | stat.S_IWOTH):
-        return [], [
-            f"Warning: suppressions file is group- or world-writable ({oct(stat.S_IMODE(mode))}) "
-            f"and will NOT be applied: {sup_path}"
-        ]
+    warning = writable_warning(sup_path, mode)
+    if warning:
+        return [], [warning]
     try:
         text = sup_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -204,7 +216,10 @@ def save_suppressions(entries: list[Suppression], path: Path | None = None) -> P
         lines.append(f'created = "{entry.created.isoformat()}"')
         blocks.append("\n".join(lines))
     content = "\n\n".join(blocks) + ("\n" if blocks else "")
-    sup_path.write_text(content, encoding="utf-8")
+    # New files are private so a permissive umask cannot make them ignored; existing modes are kept.
+    fd = os.open(sup_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(content)
     return sup_path
 
 

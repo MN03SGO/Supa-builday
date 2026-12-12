@@ -121,7 +121,7 @@ def test_config_precedence_and_show(monkeypatch, tmp_path):
     assert "[env:CYBERMIRROR_FAIL_ON]" in res.stdout
 
 
-@pytest.mark.parametrize("mode", [0o660, 0o666])
+@pytest.mark.parametrize("mode", [0o620, 0o602, 0o660, 0o666])
 def test_config_group_or_world_writable_warns(tmp_path, mode):
     cfg = tmp_path / "config.toml"
     cfg.write_text('profile = "standard"\n')
@@ -130,7 +130,7 @@ def test_config_group_or_world_writable_warns(tmp_path, mode):
     assert any("group- or world-writable" in w for w in loaded.warnings)
 
 
-@pytest.mark.parametrize("mode", [0o660, 0o666])
+@pytest.mark.parametrize("mode", [0o620, 0o602, 0o660, 0o666])
 def test_suppressions_group_or_world_writable_not_applied(tmp_path, mode):
     sup_file = tmp_path / "suppressions.toml"
     later = (date.today() + timedelta(days=30)).isoformat()
@@ -274,3 +274,59 @@ def test_suppressions_in_outputs_fail_on_diff_and_db_unchanged(tmp_path):
     assert "SUPPRESSED:" in diff_cli.stdout
     assert "RESOLVED:" not in diff_cli.stdout
 
+
+
+def test_writable_suppressions_are_ignored_end_to_end_with_reason(tmp_path):
+    target = "localhost"
+    sup_file = tmp_path / "suppressions.toml"
+    later = (date.today() + timedelta(days=60)).isoformat()
+    sup_file.write_text(f'[[suppressions]]\ncheck_id = "sys.mount.tmp"\nreason = "accepted"\nexpires = "{later}"\n')
+    sup_file.chmod(0o664)
+    f = check("system_inspector", target, "sys.mount.tmp", "/tmp", "fail",
+              title="/tmp missing noexec", description="desc", severity="medium")
+    audit = AuditResult(target=target, findings=[f.finding], check_results=[f])
+    report_path = tmp_path / "report.json"
+    report_path.write_text(audit.model_dump_json())
+    db_path = tmp_path / "history.db"
+    save_run(AuditResult(target=target), db_path, label="r1")
+    save_run(audit, db_path, label="r2")
+
+    cli = CliRunner()
+    report = cli.invoke(app, ["report", str(report_path), "--suppressions", str(sup_file), "--fail-on", "medium"])
+    assert report.exit_code == 1 and "/tmp missing noexec" in report.stdout
+    assert "suppressed" not in report.stdout
+    assert "will NOT be applied" in report.stderr and "other users could hide findings" in report.stderr
+    assert f"chmod go-w {sup_file}" in report.stderr
+
+    diff = cli.invoke(app, ["diff", "r1", "r2", "--db", str(db_path), "--suppressions", str(sup_file)])
+    assert diff.exit_code == 1 and "NEW:" in diff.stdout and "SUPPRESSED:" not in diff.stdout
+    assert "will NOT be applied" in diff.stderr
+
+    listed = cli.invoke(app, ["suppress", "list", "--file", str(sup_file)])
+    assert listed.exit_code == 0 and "will NOT be applied" in listed.stderr
+
+
+def test_writable_config_warns_but_is_still_used(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('profile = "deep"\n')
+    cfg.chmod(0o666)
+    result = CliRunner().invoke(app, ["config", "show", "--config", str(cfg)])
+    assert result.exit_code == 0
+    assert "group- or world-writable" in result.stderr and f"chmod go-w {cfg}" in result.stderr
+    assert 'profile = "deep"' in result.stdout
+
+
+def test_suppress_add_creates_private_file_despite_permissive_umask(tmp_path):
+    import os
+    sup_file = tmp_path / "suppressions.toml"
+    later = (date.today() + timedelta(days=30)).isoformat()
+    previous = os.umask(0o002)
+    try:
+        result = CliRunner().invoke(app, ["suppress", "add", "--check-id", "sys.mount.tmp", "--reason", "ok",
+                                          "--expires", later, "--file", str(sup_file)])
+    finally:
+        os.umask(previous)
+    assert result.exit_code == 0
+    assert sup_file.stat().st_mode & 0o777 == 0o600
+    active, warnings = load_suppressions(sup_file)
+    assert len(active) == 1 and warnings == []
