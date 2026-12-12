@@ -84,7 +84,7 @@ cybermirror checks list --format md
 | `standard` | `basic` + listeners, firewall, cron, mounts, MAC, auditd, automatic updates, pending packages, and a walk of `/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/etc` | Same as `basic` |
 | `deep` | `standard` + a walk of `/home`, `/tmp` and `/var/tmp` | Adds the TLS 1.0/1.1 probe and allows `--crawl` |
 
-For `scan`, `--follow-redirects` follows up to 5 in-scope redirects and evaluates headers and cookies on the final response. Without it, a 3xx response leaves CSP, framing, Permissions-Policy and Cache-Control as `unknown` ("redirect response"). CSP, framing and Permissions-Policy are only evaluated on HTML responses. The redirect chain, the final URL and the crawl summary are reported as metadata, not as findings.
+For `scan`, `--follow-redirects` follows up to 5 in-scope redirects and evaluates headers and cookies on the final response. When the starting URL is `http://` and the final one is an in-scope `https://` URL, the TLS checks also run against the final URL, and the evidence says so. Without it, a 3xx response leaves CSP, framing, Permissions-Policy and Cache-Control as `unknown` ("redirect response"). CSP, framing and Permissions-Policy are only evaluated on HTML responses. The redirect chain, the final URL and the crawl summary are reported as metadata, not as findings.
 
 ## Check catalog
 
@@ -106,11 +106,11 @@ Generated from `cybermirror checks list --format md` by `python scripts/gen_chec
 | `web.cookies_cache_control` | web_inspector | low | high | no | always | `curl -sI <URL> \| grep -iE 'set-cookie\|cache-control'` |
 | `web.cors_permissive` | web_inspector | high (varies: low, high) | high | no | always | `curl -sI <URL> \| grep -i access-control-allow` |
 | `web.server_disclosure` | web_inspector | low | high | no | always | `curl -sI <URL> \| grep -iE '^(server\|x-powered-by):'` |
-| `web.tls_invalid` | web_inspector | high | high | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
-| `web.tls_expiring` | web_inspector | low (varies: low, high) | high | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
-| `web.tls_version` | web_inspector | high | high | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
-| `web.tls_cipher` | web_inspector | medium | medium | no | HTTPS URL | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
-| `web.tls_legacy_protocols` | web_inspector | high | high | no | HTTPS URL with --profile deep | `openssl s_client -tls1_1 -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_invalid` | web_inspector | high | high | no | HTTPS URL or in-scope HTTPS final URL (--follow-redirects) | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_expiring` | web_inspector | low (varies: low, high) | high | no | HTTPS URL or in-scope HTTPS final URL (--follow-redirects) | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_version` | web_inspector | high | high | no | HTTPS URL or in-scope HTTPS final URL (--follow-redirects) | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_cipher` | web_inspector | medium | medium | no | HTTPS URL or in-scope HTTPS final URL (--follow-redirects) | `openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
+| `web.tls_legacy_protocols` | web_inspector | high | high | no | HTTPS URL or in-scope HTTPS final URL, with --profile deep | `openssl s_client -tls1_1 -connect <HOST>:<PORT> -servername <HOST> </dev/null` |
 | `sys.unsafe_permissions` | system_inspector | high | high | no | profiles: basic, standard, deep | `stat -c '%a %U:%G' /etc/passwd /etc/shadow` |
 | `sys.ssh.permit_root_login` | system_inspector | high | high | yes | profiles: basic, standard, deep | `sshd -T \| grep '^permitrootlogin '` |
 | `sys.ssh.password_authentication` | system_inspector | medium | high | yes | profiles: basic, standard, deep | `sshd -T \| grep '^passwordauthentication '` |

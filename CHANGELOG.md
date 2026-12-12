@@ -6,6 +6,14 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Unreleased]
 
+### Cambiado
+
+- `diff` en texto muestra solo los cambios; los persistentes sin cambio de severidad se resumen en una línea y `--all` los lista.
+
+### Añadido
+
+- Con `--follow-redirects` desde una URL `http://`, las comprobaciones TLS se ejecutan también sobre la URL final si es HTTPS y está dentro del scope.
+
 ## [0.2.0] - 2026-12-12
 
 Primera versión de CyberMirror como CLI local y autónoma. **Rompe la compatibilidad con el MVP 0.1.0**: ya no hay interfaz web, integración con Supabase ni despliegue en Vercel.

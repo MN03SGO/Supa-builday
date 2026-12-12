@@ -833,3 +833,73 @@ def test_hsts_minimum_is_configurable_with_a_180_day_floor(monkeypatch, tmp_path
         load_user_config(config)
     with pytest.raises(ValueError, match="at least 15552000"):
         WebSecurityInspector(hsts_min_max_age=86400)
+
+
+def test_followed_http_to_https_runs_tls_checks_on_the_final_url(tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which("openssl"):
+        pytest.skip("openssl is required to create a test certificate")
+    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
+                    "-days", "1", "-subj", "/CN=localhost"], check=True, capture_output=True, timeout=30)
+
+    class TLSHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    tls_server = ThreadingHTTPServer(("127.0.0.1", 0), TLSHandler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    tls_server.socket = context.wrap_socket(tls_server.socket, server_side=True)
+    threading.Thread(target=tls_server.serve_forever, daemon=True).start()
+    final = f"https://localhost:{tls_server.server_address[1]}/"
+    server, base = _redirect_server({"/": (301, [("Location", final)])})
+    try:
+        followed = _by_id(WebSecurityInspector(follow_redirects=True).scan(base))
+        unfollowed = _by_id(WebSecurityInspector(follow_redirects=False).scan(base))
+    finally:
+        for httpd in (server, tls_server):
+            httpd.shutdown()
+            httpd.server_close()
+    invalid = followed["web.tls_invalid"]
+    assert invalid.status == "fail" and invalid.finding.severity.value == "high"
+    assert invalid.finding.note == f"Checked on the redirect target {final}"
+    assert f"localhost:{tls_server.server_address[1]}" in invalid.verify
+    assert {"web.tls_expiring", "web.tls_version", "web.tls_cipher"} <= set(followed)
+    assert not any(ident.startswith("web.tls_") for ident in unfollowed)
+
+
+def test_final_url_tls_requires_https_in_scope(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_tls(url, timeout, deep=False, warn_days=14, critical_days=7):
+        calls.append((url, deep, warn_days, critical_days))
+        return []
+
+    monkeypatch.setattr(web_scanner, "inspect_tls", fake_tls)
+    closed = _closed_port_url().replace("http://", "https://")
+    server, base = _redirect_server({
+        "/in-scope": (301, [("Location", closed + "app?token=x")]),
+        "/outside": (301, [("Location", "https://203.0.113.10/")]),
+        "/plain": (301, [("Location", "/final")]),
+        "/final": (200, [("Content-Type", "text/html")]),
+    })
+    scope = tmp_path / "scope.txt"
+    scope.write_text("198.51.100.0/24\n", encoding="utf-8")
+    try:
+        WebSecurityInspector(follow_redirects=True, scope=scope, profile="deep", cert_warn_days=30,
+                             cert_critical_days=10).scan(base + "in-scope")
+        assert calls == [(closed + "app?token=x", True, 30, 10)]
+        calls.clear()
+        for path in ("outside", "plain"):
+            WebSecurityInspector(follow_redirects=True, scope=scope).scan(base + path)
+        WebSecurityInspector(follow_redirects=False, scope=scope).scan(base + "in-scope")
+        assert calls == []
+    finally:
+        server.shutdown()
+        server.server_close()

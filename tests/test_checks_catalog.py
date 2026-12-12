@@ -48,7 +48,7 @@ def test_checks_list_formats():
     assert "| `sys.network.exposed_listeners` | system_inspector | low (varies: low, medium) |" in md.stdout
     data = json.loads(runner.invoke(app, ["checks", "list", "--format", "json"]).stdout)
     by_id = {item["check_id"]: item for item in data}
-    assert by_id["web.tls_legacy_protocols"]["enabled_by"] == "HTTPS URL with --profile deep"
+    assert by_id["web.tls_legacy_protocols"]["enabled_by"] == "HTTPS URL or in-scope HTTPS final URL, with --profile deep"
     assert by_id["sys.network.firewall"]["requires_root"] is True
     assert by_id["sys.files.cron_permissions"]["enabled_by"] == "profiles: standard, deep"
     assert runner.invoke(app, ["checks", "list", "--format", "xml"]).exit_code == 2

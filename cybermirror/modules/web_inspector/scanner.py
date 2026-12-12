@@ -913,6 +913,24 @@ class WebSecurityInspector:
     def _http_timeout(self) -> httpx.Timeout:
         return httpx.Timeout(connect=self.timeout, read=self.timeout, write=self.timeout, pool=self.timeout)
 
+    def _final_url_tls(self, final_url: str) -> list[CheckResult]:
+        """TLS checks for the HTTPS URL an HTTP target redirected to, only if it is in scope."""
+        parts = urlsplit(final_url)
+        try:
+            check_scope(urlunsplit((parts.scheme, parts.netloc, parts.path, "", "")), self.scope)
+        except ScopeError:
+            return []
+        note = f"Checked on the redirect target {_display_url(final_url, 200)}"
+        annotated = []
+        for item in inspect_tls(final_url, self.timeout, deep=self.profile == "deep",
+                                warn_days=self.cert_warn_days, critical_days=self.cert_critical_days):
+            detail = f"{item.detail}; {note}" if item.detail else note
+            update = {"detail": detail}
+            if item.finding is not None:
+                update["finding"] = item.finding.model_copy(update={"note": note})
+            annotated.append(item.model_copy(update=update))
+        return annotated
+
     def scan(self, target: str) -> list[CheckResult | ModuleIssue | ModuleMetadata]:
         target = validate_url(target)
         is_http = urlsplit(target).scheme == "http"
@@ -1071,6 +1089,8 @@ class WebSecurityInspector:
                 }))
                 if redirect_check is not None:
                     results.append(redirect_check)
+                if is_http and self.follow_redirects and urlsplit(current_url).scheme == "https":
+                    results.extend(self._final_url_tls(current_url))
                 results.extend(inspect_headers(target, final_response_headers, status_code=final_status,
                                                response_url=current_url, unavailable_detail=final_unavailable,
                                                hsts_min_max_age=self.hsts_min_max_age))
@@ -1169,15 +1189,15 @@ WEB_CHECKS = (
               "curl -sI <URL> | grep -iE '^(server|x-powered-by):'",
               "Configure the server/framework to omit version numbers from Server and X-Powered-By headers.",
               DISCLOSURE_REFS),
-    _web_spec("web.tls_invalid", "certificate", "TLS certificate verification failed", "high", "high", "HTTPS URL",
+    _web_spec("web.tls_invalid", "certificate", "TLS certificate verification failed", "high", "high", "HTTPS URL or in-scope HTTPS final URL (--follow-redirects)",
               _TLS_VERIFY, "Install a valid certificate trusted by clients for this hostname.", TLS_REFS),
-    _web_spec("web.tls_expiring", "certificate", "TLS certificate expires soon", "low", "high", "HTTPS URL",
+    _web_spec("web.tls_expiring", "certificate", "TLS certificate expires soon", "low", "high", "HTTPS URL or in-scope HTTPS final URL (--follow-redirects)",
               _TLS_VERIFY, "Renew and install a valid TLS certificate before it expires.", TLS_REFS, ("low", "high")),
-    _web_spec("web.tls_version", "tls", "Deprecated TLS protocol negotiated", "high", "high", "HTTPS URL",
+    _web_spec("web.tls_version", "tls", "Deprecated TLS protocol negotiated", "high", "high", "HTTPS URL or in-scope HTTPS final URL (--follow-redirects)",
               _TLS_VERIFY, "Disable TLS 1.0/1.1 and configure the server for TLS 1.2 and TLS 1.3.", TLS_REFS),
-    _web_spec("web.tls_cipher", "tls", "Weak TLS cipher negotiated", "medium", "medium", "HTTPS URL", _TLS_VERIFY,
+    _web_spec("web.tls_cipher", "tls", "Weak TLS cipher negotiated", "medium", "medium", "HTTPS URL or in-scope HTTPS final URL (--follow-redirects)", _TLS_VERIFY,
               "Configure strong AEAD cipher suites (ECDHE with AES-GCM or ChaCha20-Poly1305).", TLS_REFS),
     _web_spec("web.tls_legacy_protocols", "tls", "Legacy TLS protocols accepted", "high", "high",
-              "HTTPS URL with --profile deep", "openssl s_client -tls1_1 -connect <HOST>:<PORT> -servername <HOST> </dev/null",
+              "HTTPS URL or in-scope HTTPS final URL, with --profile deep", "openssl s_client -tls1_1 -connect <HOST>:<PORT> -servername <HOST> </dev/null",
               "Disable TLS 1.0 and TLS 1.1; allow only TLS 1.2 and TLS 1.3.", TLS_REFS),
 )
