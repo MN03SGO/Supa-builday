@@ -1467,3 +1467,46 @@ def test_cli_passes_config_baselines_to_the_system_inspector(monkeypatch, tmp_pa
     assert result.exit_code == 0, result.output
     assert captured["suid_baseline"] == ("/opt/vendor/*",)
     assert captured["service_exceptions"] == ("svc-*",)
+
+
+def test_listener_port_ranges_from_config_and_allowlist_file(lab, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from cybermirror.cli import main as cli_main
+    root, runner = lab
+    runner.ss += ('LISTEN 0 128 0.0.0.0:1714 0.0.0.0:* users:(("kdeconnectd",pid=8,fd=1))\n'
+                  'LISTEN 0 128 0.0.0.0:1764 0.0.0.0:* users:(("kdeconnectd",pid=8,fd=2))\n'
+                  'LISTEN 0 128 0.0.0.0:1765 0.0.0.0:* users:(("other",pid=9,fd=1))\n'
+                  'LISTEN 0 128 0.0.0.0:3000 0.0.0.0:* users:(("node",pid=10,fd=1))\n')
+
+    def listeners(**kwargs):
+        return list(_by_subject(_audit(root, runner, **kwargs).check_results, "sys.network.exposed_listeners"))
+
+    assert listeners(listener_ports=tuple(range(1714, 1765)), listener_processes=("node",)) == ["tcp:0.0.0.0:1765"]
+    allowlist = tmp_path / "listeners.txt"
+    allowlist.write_text("port:1714-1764\nport:3000\n", encoding="utf-8")
+    assert listeners(listener_allowlist=allowlist) == ["tcp:0.0.0.0:1765"]
+    for bad in ("port:1764-1714", "port:0-10", "port:1-70000", "port:10-"):
+        allowlist.write_text(bad + "\n", encoding="utf-8")
+        items = _by_subject(_audit(root, runner, listener_allowlist=allowlist).check_results,
+                            "sys.network.exposed_listeners")
+        assert [item.status for item in items.values()] == ["unknown"], bad
+
+    captured = {}
+
+    class Recorder(SystemSecurityInspector):
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            super().__init__(**kwargs)
+
+        def scan(self, target):
+            return []
+
+    config = tmp_path / "config.toml"
+    config.write_text('allowed_listener_ports = [22, "1714-1716"]\nallowed_listener_processes = ["nginx"]\n',
+                      encoding="utf-8")
+    config.chmod(0o600)
+    monkeypatch.setattr(cli_main, "SystemSecurityInspector", Recorder)
+    result = CliRunner().invoke(cli_main.app, ["system", "--root", str(root), "--config", str(config), "--quiet"])
+    assert result.exit_code == 0, result.output
+    assert captured["listener_ports"] == (22, 1714, 1715, 1716)
+    assert captured["listener_processes"] == ("nginx",)
