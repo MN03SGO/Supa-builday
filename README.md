@@ -144,6 +144,46 @@ La lista base predeterminada de SUID/SGID para Debian 13 incluye `/usr/bin/passw
 
 Para archivos fuera de la lista, CyberMirror consulta en modo de lectura `/var/lib/dpkg/info/*.list` y guarda los resultados en memoria durante la auditoría. Un archivo propiedad de un paquete se informa con severidad `low`; uno sin propietario, con `high`. Si no es posible comprobar la procedencia, se usa `medium` y confianza `low`. Los metadatos de paquetes no prueban que un archivo sea seguro.
 
+## Formatos de scope
+
+El archivo de alcance (`--scope` o `~/.config/cybermirror/scope.txt`, respetando `XDG_CONFIG_HOME`) admite una entrada por línea y comentarios con `#`:
+
+- URL base: `http://host:port/path` o `https://example.test/app`
+- `host:puerto`: `api.example.test:8443` o `[::1]:8443`
+- Nombre de host: `example.test`
+- Dirección IP: `192.0.2.10`
+- Subred CIDR: `198.51.100.0/24`
+
+Las direcciones de loopback (`localhost`, `127.0.0.0/8`, `::1`) están exentas. Una entrada con sintaxis inválida devuelve un error propio con el número de línea (`invalid scope entry on line N: ...`) y nunca se informa como fuera de alcance.
+
+## Configuración y supresiones
+
+La configuración de usuario vive en `~/.config/cybermirror/config.toml` (respeta `XDG_CONFIG_HOME` y `CYBERMIRROR_CONFIG`). Precedencia: **CLI > variables de entorno > `config.toml` > valores por defecto**. Consulta la configuración efectiva con `cybermirror config show`.
+
+```toml
+profile = "standard"
+fail_on = "medium"
+walk_max_entries = 1000000
+walk_max_seconds = 90.0
+```
+
+Las supresiones de riesgo aceptado viven en `~/.config/cybermirror/suppressions.toml` y se gestionan con `cybermirror suppress add|list|remove|prune`. Se aplican al presentar resultados, en `--fail-on` y en `diff` (`SUPPRESSED`), pero **nunca** modifican lo que se guarda en SQLite ni ocultan errores de módulo o resultados `unknown`:
+
+```toml
+[[suppressions]]
+check_id = "sys.mount.tmp"
+subject = "/tmp"
+reason = "Desktop environment requires executing helpers from /tmp"
+expires = "2027-06-01"
+created = "2026-12-12"
+```
+
+Ejemplo de ejecución en cron con `--fail-on medium` y supresiones:
+
+```cron
+0 3 * * 1 /path/to/.venv/bin/cybermirror system --quiet --fail-on medium --suppressions ~/.config/cybermirror/suppressions.toml
+```
+
 ## Desarrollo
 
 Para probar las comprobaciones Linux con archivos de prueba, usa `cybermirror system --root RUTA`. La ruta debe ser un directorio existente distinto de `/`; los enlaces simbólicos de las raíces del recorrido se resuelven dentro del fixture y no se siguen enlaces en sus contenidos. El informe identifica la raíz con `test_root` y un objetivo `test-root:`, y señala que no corresponde al sistema real. En JSONL se antepone una línea de metadatos. En este modo no se ejecutan comandos del anfitrión ni se guarda la auditoría en el historial desde la CLI; las comprobaciones que necesitan comandos quedan como `unknown`. Desde Python, `SystemSecurityInspector(root=..., runner=...)` permite inyectar un ejecutor de pruebas con métodos `which` y `run`.
