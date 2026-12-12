@@ -55,6 +55,9 @@ def test_checks_list_formats():
 
 
 def test_readme_checks_table_is_up_to_date():
+    for name in ("README.md", "README.en.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "<!-- checks:start -->" in text and "<!-- checks:end -->" in text, name
     result = subprocess.run([sys.executable, str(ROOT / "scripts/gen_checks_doc.py"), "--check"],
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr

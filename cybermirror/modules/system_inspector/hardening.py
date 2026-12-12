@@ -355,6 +355,7 @@ class Context:
                 continue
             roots.append(candidate)
         excluded = list(network_mounts) + list(self.exclude_paths)
+        pruned = PRUNED_NAMES | frozenset(getattr(self.inspector, "pruned_names", ()))
         for path in self.exclude_paths:
             try:
                 resolved = self._resolve_walk_path(path)
@@ -403,7 +404,7 @@ class Context:
                             break
                         state["count"] += 1
                         child = logical.rstrip("/") + "/" + entry.name
-                        if entry.name in PRUNED_NAMES or is_excluded(child):
+                        if entry.name in pruned or is_excluded(child):
                             continue
                         try:
                             if entry.is_symlink():
