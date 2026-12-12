@@ -1195,6 +1195,59 @@ def test_ufw_unreadable_profile_keeps_rest_of_rules_valid(lab):
     assert any("0.0.0.0:22 sshd" in line and "not reachable" not in line for line in lines)
 
 
+def _firewall_result(root, runner):
+    results = SystemSecurityInspector(root=root, runner=runner, profile="standard", privileged=True).scan("localhost")
+    return next(item for item in results if item.check_id == "sys.network.firewall")
+
+
+@pytest.mark.parametrize("rule", [
+    "137,139,445/tcp            ALLOW IN    Anywhere",
+    "1714:1764/tcp              ALLOW IN    Anywhere",
+    "5432/tcp                   ALLOW IN    192.168.1.0/24",
+])
+def test_firewall_ufw_active_deny_passes_with_complex_rules(lab, rule):
+    root, runner = lab
+    runner.ufw += f"\nTo                         Action      From\n--                         ------      ----\n{rule}\n"
+    result = _firewall_result(root, runner)
+    assert result.status == "pass" and result.severity.value == "medium"
+
+
+@pytest.mark.parametrize(("listener", "expected_severity"), [
+    ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("python3",pid=10,fd=1))\n', "medium"),
+    ('LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=11,fd=2))\n', "high"),
+    ('LISTEN 0 128 [::]:5432 [::]:* users:(("postgres",pid=12,fd=3))\n', "high"),
+    ('LISTEN 0 128 0.0.0.0:5901 0.0.0.0:* users:(("xtigervnc",pid=13,fd=4))\n', "high"),
+])
+def test_firewall_inactive_severity_depends_on_sensitive_listeners(lab, listener, expected_severity):
+    root, runner = lab
+    runner.ufw = "Status: inactive\n"
+    runner.ss += listener
+    original = runner.run
+
+    def inactive_backends(args, *, timeout):
+        if args[0] == "nft":
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0] == "iptables":
+            return subprocess.CompletedProcess(args, 0, "-P INPUT ACCEPT\n", "")
+        return original(args, timeout=timeout)
+
+    runner.run = inactive_backends
+    result = _firewall_result(root, runner)
+    assert result.status == "fail" and result.severity.value == expected_severity
+
+
+@pytest.mark.parametrize(("listener", "expected_severity"), [
+    ('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("python3",pid=10,fd=1))\n', "medium"),
+    ('LISTEN 0 128 0.0.0.0:6379 0.0.0.0:* users:(("redis-server",pid=14,fd=5))\n', "high"),
+])
+def test_firewall_ufw_allow_severity_depends_on_sensitive_listeners(lab, listener, expected_severity):
+    root, runner = lab
+    runner.ufw = "Status: active\nDefault: allow (incoming), allow (outgoing)\n"
+    runner.ss += listener
+    result = _firewall_result(root, runner)
+    assert result.status == "fail" and result.severity.value == expected_severity
+
+
 def test_iptables_drop_recognizes_explicit_allow(lab):
     root, runner = lab
     runner.disabled.update(("ufw", "nft"))

@@ -730,7 +730,7 @@ NETWORK_RULES = (
     Rule("sys.network.exposed_listeners", "ss -tlnp", "low", "high", "TCP ports listen on all interfaces",
          "Configure each listed service to listen on 127.0.0.1 or ::1 when remote access is unnecessary.",
          "ss -tln", CIS, False, "standard"),
-    Rule("sys.network.firewall", "firewall", "high", "medium", "Firewall has no restrictive default inbound policy",
+    Rule("sys.network.firewall", "firewall", "medium", "medium", "Firewall has no restrictive default inbound policy",
          "Configure a default inbound DROP or REJECT policy and allow only authorized services.",
          "sudo nft list ruleset; sudo ufw status; sudo iptables -S", CIS, True, "standard"),
 )
@@ -988,29 +988,11 @@ def exposed_listeners(ctx):
         except (OSError, UnicodeError) as exc:
             raise Unknown(f"Cannot read listener allowlist: {exc}") from exc
 
-    def parse(output):
-        rows = []
-        for line in output.splitlines():
-            fields = line.split()
-            if not fields or fields[0].lower() in ("state", "netid"):
-                continue
-            if len(fields) < 5:
-                raise Unknown("Incomplete ss output")
-            address = fields[3]
-            host, separator, port = address.rpartition(":")
-            if not separator or not port.isdigit() or not 1 <= int(port) <= 65535:
-                raise Unknown(f"Unrecognized listening address: {address}")
-            host = host.strip("[]")
-            if host in ("0.0.0.0", "::", "*"):
-                names = {name.lower() for name in re.findall(r'\("([^"\n]+)",pid=', line)}
-                rows.append((host, int(port), names))
-        return rows
-
-    rows = parse(text)
+    rows = _parse_ss_listeners(text)
     extra, missing_processes = {}, set()
     if any(not names for _host, _port, names in rows):
         try:
-            for host, port, names in parse(ctx.command(["ss", "-tlnp"])):
+            for host, port, names in _parse_ss_listeners(ctx.cached_command(["ss", "-tlnp"])):
                 extra.setdefault((host, port), set()).update(names)
                 if not names:
                     missing_processes.add((host, port))
@@ -1067,6 +1049,44 @@ def exposed_listeners(ctx):
             "medium" if filtered or inferred else "high", None, "medium" if sensitive else "low")
 
 
+def _parse_ss_listeners(output):
+    rows = []
+    for line in output.splitlines():
+        fields = line.split()
+        if not fields or fields[0].lower() in ("state", "netid"):
+            continue
+        if len(fields) < 5:
+            raise Unknown("Incomplete ss output")
+        address = fields[3]
+        host, separator, port = address.rpartition(":")
+        if not separator or not port.isdigit() or not 1 <= int(port) <= 65535:
+            raise Unknown(f"Unrecognized listening address: {address}")
+        host = host.strip("[]")
+        if host in ("0.0.0.0", "::", "*"):
+            names = {name.lower() for name in re.findall(r'\("([^"\n]+)",pid=', line)}
+            rows.append((host, int(port), names))
+    return rows
+
+
+def _firewall_failure_severity(ctx):
+    try:
+        rows = _parse_ss_listeners(ctx.cached_command(["ss", "-tln"]))
+    except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired):
+        return "medium"
+    if any(port in SENSITIVE_PORTS or 5900 <= port <= 5999 or names.intersection(SENSITIVE_PROCESSES)
+           for _host, port, names in rows):
+        return "high"
+    if any(not names for _host, _port, names in rows):
+        try:
+            proc_rows = _parse_ss_listeners(ctx.cached_command(["ss", "-tlnp"]))
+        except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired):
+            return "medium"
+        if any(port in SENSITIVE_PORTS or 5900 <= port <= 5999 or names.intersection(SENSITIVE_PROCESSES)
+               for _host, port, names in proc_rows):
+            return "high"
+    return "medium"
+
+
 def firewall(ctx):
     inactive, uncertainty = [], []
     checked = set()
@@ -1082,7 +1102,10 @@ def firewall(ctx):
         elif match:
             policy = re.search(r"(?im)^default:\s*(deny|reject|allow)\s*\(incoming\)", text)
             if policy:
-                return ("fail" if policy.group(1).lower() == "allow" else "pass", "ufw active; inbound: " + policy.group(1).lower())
+                inbound = policy.group(1).lower()
+                if inbound == "allow":
+                    return "fail", "ufw active; inbound: allow", None, None, _firewall_failure_severity(ctx)
+                return "pass", "ufw active; inbound: " + inbound
             uncertainty.append("Cannot determine the ufw inbound policy")
         elif text:
             uncertainty.append("Cannot interpret the ufw status")
@@ -1121,7 +1144,7 @@ def firewall(ctx):
     if inactive:
         if checked != {"nft", "iptables"}:
             raise Unknown("; ".join(inactive) + "; not all firewall backends could be verified")
-        return "fail", "; ".join(inactive)
+        return "fail", "; ".join(inactive), None, None, _firewall_failure_severity(ctx)
     raise Unknown("nft, ufw, and iptables were not found")
 
 
