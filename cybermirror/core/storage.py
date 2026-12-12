@@ -8,6 +8,12 @@ from cybermirror import __version__
 from cybermirror.core.models import AuditResult, CheckResult, check_fingerprint, fingerprint, normalize_target
 
 
+# 1: legacy runs with one aggregated result per check; 2: one result per subject (granular).
+LEGACY_RESULT_FORMAT = 1
+RESULT_FORMAT = 2
+SCHEMA_VERSION = 5
+
+
 class DuplicateLabelError(ValueError):
     """A label is already assigned to this target."""
 
@@ -113,9 +119,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                     migrate_checks(db)
                     db.execute("PRAGMA user_version = 2")
                 elif current_version != 2:
-                    if current_version not in (3, 4):
+                    if current_version not in (3, 4, 5):
                         raise ValueError(f"Unsupported database version: {current_version}")
-                version = current_version if current_version in (3, 4) else 2
+                version = current_version if current_version in (3, 4, 5) else 2
         if version == 2:
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -123,9 +129,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                 if current_version == 2:
                     db.execute("ALTER TABLE runs ADD COLUMN test_root TEXT")
                     db.execute("PRAGMA user_version = 3")
-                elif current_version not in (3, 4):
+                elif current_version not in (3, 4, 5):
                     raise ValueError(f"Unsupported database version: {current_version}")
-                version = current_version if current_version == 4 else 3
+                version = current_version if current_version in (4, 5) else 3
         if version == 3:
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -133,9 +139,20 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                 if current_version == 3:
                     db.execute("ALTER TABLE check_results ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
                     db.execute("PRAGMA user_version = 4")
-                elif current_version != 4:
+                elif current_version not in (4, 5):
                     raise ValueError(f"Unsupported database version: {current_version}")
-        elif version != 4:
+                version = current_version if current_version == 5 else 4
+        if version == 4:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                current_version = db.execute("PRAGMA user_version").fetchone()[0]
+                if current_version == 4:
+                    # Existing runs keep their rows untouched and are marked as aggregated.
+                    db.execute(f"ALTER TABLE runs ADD COLUMN result_format INTEGER NOT NULL DEFAULT {LEGACY_RESULT_FORMAT}")
+                    db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                elif current_version != 5:
+                    raise ValueError(f"Unsupported database version: {current_version}")
+        elif version != 5:
             raise ValueError(f"Unsupported database version: {version}")
         db.row_factory = sqlite3.Row
         return db
@@ -156,8 +173,10 @@ def save_run(result: AuditResult, path: Path | None = None, label: str | None = 
             ).fetchone():
                 raise DuplicateLabelError(f"Label already used for this target: {label}")
             cursor = db.execute(
-                "INSERT INTO runs(started_at, finished_at, target, tool_ver, label, test_root) VALUES (?, ?, ?, ?, ?, ?)",
-                (result.started_at.isoformat(), result.completed_at.isoformat(), target, __version__, label, result.test_root),
+                "INSERT INTO runs(started_at, finished_at, target, tool_ver, label, test_root, result_format)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (result.started_at.isoformat(), result.completed_at.isoformat(), target, __version__, label,
+                 result.test_root, RESULT_FORMAT),
             )
             run_id = cursor.lastrowid
             for module in result.module_runs:

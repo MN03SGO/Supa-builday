@@ -16,7 +16,7 @@ from cybermirror import __version__
 from cybermirror.core.comparison import compare, history as read_history
 from cybermirror.core.engine import AuditEngine
 from cybermirror.core.models import AuditResult, Severity, local_host_target, normalize_target
-from cybermirror.core.output import render
+from cybermirror.core.output import render, sanitize_text
 from cybermirror.core.scope import SCOPE_HELP, ScopeError, ScopeSyntaxError
 from cybermirror.core.storage import DuplicateLabelError, database_path, save_run
 from cybermirror.core.suppressions import (
@@ -530,8 +530,10 @@ def diff(a: Optional[str] = typer.Argument(None), b: Optional[str] = typer.Argum
         typer.echo(f"Target: {result['target']} | Runs: {result['older']['id']} -> {result['newer']['id']}")
         for change in result["changes"]:
             item = change["after"] or change["before"]
+            ref = change["after_check"] or change["before_check"]
             suffix = " (severity changed)" if change["severity_changed"] else ""
-            typer.echo(f"{change['status'].upper()}: {item['title']}{suffix}")
+            subject = sanitize_text(ref["subject"]).replace("\n", " ")
+            typer.echo(f"{change['status'].upper()}: {item['title']} [{subject}]{suffix}")
         if result["module_errors"]:
             typer.echo("\nModules with errors:")
             for module in result["module_errors"]:

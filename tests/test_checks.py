@@ -101,7 +101,7 @@ def test_migrate_v1_preserves_history_and_only_infers_known_checks(tmp_path):
     db.close()
     migrated = connect(path)
     try:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 5
         assert migrated.execute("SELECT count(*) FROM findings").fetchone()[0] == 3
         checks = {(row["check_id"], row["subject"]): row["status"] for row in migrated.execute("SELECT * FROM check_results")}
         assert checks[("web.content_security_policy_missing", "content-security-policy")] == "fail"
