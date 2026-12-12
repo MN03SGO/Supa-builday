@@ -23,6 +23,7 @@ MAX_URL_LENGTH = 2048
 MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB
 MAX_REDIRECTS = 5
 MAX_EVIDENCE_VALUE = 120
+MAX_EVIDENCE_CHARS = 600
 MIN_HSTS_MAX_AGE = 31536000
 CRAWL_DEFAULT_MAX_DEPTH = 2
 CRAWL_DEFAULT_MAX_REQUESTS = 10
@@ -100,13 +101,27 @@ VERSION_RE = re.compile(r"(?:/|\s)\d+(?:\.\d+)+|/\d+")
 DIRECTIVE_WILDCARDS = frozenset({"*", "http:", "https:", "ws:", "wss:", "data:"})
 
 
-def _join_evidence_items(items: list[str], limit: int = 5, sep: str = "; ") -> str:
-    shown = items[:limit]
+def _join_evidence_items(items: list[str], limit: int = 5, sep: str = "; ",
+                         max_chars: int = MAX_EVIDENCE_CHARS) -> str:
+    """Join whole items only; anything that does not fit is counted in "and N more"."""
+    shown: list[str] = []
+    used = 0
+    for item in items[:limit]:
+        cost = len(item) + (len(sep) if shown else 0)
+        if shown and used + cost > max_chars:
+            break
+        shown.append(item)
+        used += cost
     remaining = len(items) - len(shown)
     text = sep.join(shown)
     if remaining > 0:
         text += f"{sep}and {remaining} more"
     return text
+
+
+def _inline(value: str) -> str:
+    """Neutralize control characters and line breaks without shortening the value."""
+    return sanitize_text(value).replace("\r", " ").replace("\n", " ").strip()
 
 
 def _safe_clip(value: str, limit: int = MAX_EVIDENCE_VALUE) -> str:
@@ -398,7 +413,7 @@ def _evaluate_cookies(target: str, headers: httpx.Headers | None) -> list[CheckR
         segments = [seg.strip() for seg in raw_cookie.split(";") if seg.strip()]
         if not segments:
             continue
-        name = _safe_clip(segments[0].split("=", 1)[0].strip() or "<unnamed>", 64)
+        name = _inline(segments[0].split("=", 1)[0].strip()) or "<unnamed>"
         attrs = {}
         for seg in segments[1:]:
             key, sep, val = seg.partition("=")

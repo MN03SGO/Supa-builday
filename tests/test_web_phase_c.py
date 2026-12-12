@@ -765,3 +765,19 @@ def test_safe_remediation_guidance_for_hsts_csp_and_cache_control():
     ])))
     assert "max-age=300" in weak["web.strict_transport_security_missing"].finding.remediation
     assert "Report-Only" in weak["web.content_security_policy_missing"].finding.remediation
+
+
+def test_cookie_evidence_truncates_by_whole_cookie_never_mid_name():
+    long_names = [f"session_{i}_" + "x" * 150 for i in range(4)]
+    headers = httpx.Headers([("Set-Cookie", f"{name}=v; Path=/") for name in long_names])
+    evidence = _by_id(inspect_headers("https://127.0.0.1/", headers))["web.cookies_insecure"].finding.evidence
+    entries = evidence.split("; ")
+    assert entries[-1].startswith("and ") and entries[-1].endswith(" more")
+    shown = entries[:-1]
+    assert shown and all(entry.split(":", 1)[0] in long_names for entry in shown)
+    assert int(entries[-1].split()[1]) == len(long_names) - len(shown)
+    assert "..." not in evidence
+
+    single = httpx.Headers([("Set-Cookie", "n" * 300 + "=v")])
+    only = _by_id(inspect_headers("https://127.0.0.1/", single))["web.cookies_insecure"].finding.evidence
+    assert only.startswith("n" * 300 + ": missing") and "more" not in only
