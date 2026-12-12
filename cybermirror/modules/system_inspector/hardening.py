@@ -1,8 +1,10 @@
 """Read-only Linux hardening checks. Each rule returns pass, fail or unknown."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from collections import deque
+import configparser
 from functools import cached_property
 from fnmatch import fnmatchcase
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -734,10 +736,21 @@ NETWORK_RULES = (
 )
 
 
+@dataclass
+class FirewallPolicy:
+    state: str
+    ports: set[int] = field(default_factory=set)
+    allow_all: bool = False
+    restricted: dict[int, set[str]] = field(default_factory=dict)
+    unknown_ports: set[int] = field(default_factory=set)
+    unknown_all: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+
 def _ports_from_spec(value):
     ports = set()
     for part in value.split(","):
-        bounds = part.strip().split(":")
+        bounds = [item.strip() for item in part.strip().split(":")]
         if len(bounds) not in (1, 2) or any(not number.isdecimal() for number in bounds):
             raise Unknown(f"Cannot interpret firewall port specification: {value}")
         start, end = int(bounds[0]), int(bounds[-1])
@@ -747,39 +760,143 @@ def _ports_from_spec(value):
     return ports
 
 
-def _ufw_inbound_policy(text):
+def _ufw_profile_ports(raw_ports):
+    tcp_ports = set()
+    for part in raw_ports.split("|"):
+        spec = part.strip()
+        if not spec:
+            continue
+        parsed = re.fullmatch(r"(\d+(?:[:,]\d+)*)(?:/(tcp|udp))?", spec, re.I)
+        if not parsed:
+            raise Unknown(f"Cannot interpret UFW profile port specification: {spec}")
+        ports = _ports_from_spec(parsed.group(1))
+        if (parsed.group(2) or "tcp").lower() == "tcp":
+            tcp_ports.update(ports)
+    return tcp_ports
+
+
+def _load_ufw_profiles(ctx):
+    profiles = {}
+    try:
+        directory = ctx.inspector._path("/etc/ufw/applications.d")
+        if not directory.is_dir():
+            return profiles
+        entries = sorted(directory.iterdir())
+    except (OSError, ValueError):
+        return profiles
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            logical = f"/etc/ufw/applications.d/{entry.name}"
+            path = ctx.inspector._path(logical)
+            if not path.is_file():
+                continue
+            content = ctx.read(logical)
+        except (OSError, UnicodeError, Unknown, ValueError):
+            continue
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            parser.read_string(content)
+        except configparser.Error:
+            continue
+        for section in parser.sections():
+            raw_ports = parser.get(section, "ports", fallback="").strip()
+            if raw_ports:
+                profiles[section.strip().lower()] = raw_ports
+    return profiles
+
+
+def _ufw_source_scope(raw_source):
+    source = re.sub(r"\s+\(v6\)$", "", raw_source.strip(), flags=re.I).strip()
+    if source.lower() in ("anywhere", "any"):
+        return "any", None
+    try:
+        network = ipaddress.ip_network(source, strict=False)
+    except ValueError:
+        return "unknown", source
+    if network.prefixlen == 0:
+        return "any", None
+    return "restricted", source
+
+
+def _ufw_inbound_policy(text, profiles=None):
     state = re.search(r"(?im)^status:\s*(active|inactive)\s*$", text)
     if not state:
         raise Unknown("Cannot interpret UFW status")
     if state.group(1).lower() == "inactive":
-        return "inactive", set(), False
-    policy = re.search(r"(?im)^default:\s*(deny|reject|allow)\s*\(incoming\)", text)
-    if not policy:
+        return FirewallPolicy("inactive")
+    policy_match = re.search(r"(?im)^default:\s*(deny|reject|allow)\s*\(incoming\)", text)
+    if not policy_match:
         raise Unknown("Cannot determine the default UFW inbound policy")
-    if policy.group(1).lower() == "allow":
-        return "allow", set(), True
-    ports, allow_all = set(), False
+    if policy_match.group(1).lower() == "allow":
+        return FirewallPolicy("allow", allow_all=True)
+    result = FirewallPolicy("deny")
+    profile_map = {k.lower(): v for k, v in (profiles or {}).items()}
     for raw in text.splitlines():
         line = raw.strip()
         if not line or re.match(r"(?i)^(status:|logging:|default:|new profiles:|to\s+action\s+from|[-\s]+$)", line):
             continue
         line = re.sub(r"^\[\s*\d+\]\s*", "", line)
-        match = re.match(r"(?i)^(.*?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT))?\s+.+$", line)
+        line = re.sub(r"\s+#.*$", "", line).strip()
+        if not line:
+            continue
+        match = re.match(r"(?i)^(.*?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT))?\s+(.+)$", line)
         if not match:
-            raise Unknown(f"Cannot interpret UFW rule: {line}")
-        target, action, direction = match.group(1).strip(), match.group(2).lower(), (match.group(3) or "in").lower()
+            result.unknown_all = True
+            result.warnings.append(f"Cannot interpret UFW rule: {line}")
+            continue
+        target, action, direction, raw_source = (
+            match.group(1).strip(),
+            match.group(2).lower(),
+            (match.group(3) or "in").lower(),
+            match.group(4).strip(),
+        )
         if direction == "out" or action in ("deny", "reject"):
             continue
-        target = re.sub(r"\s+\(v6\)$", "", target, flags=re.I)
+        target = re.sub(r"\s+\(v6\)$", "", target, flags=re.I).strip()
+        source_kind, source_value = _ufw_source_scope(raw_source)
         if target.lower() in ("anywhere", "any"):
-            allow_all = True
+            if source_kind == "any":
+                result.allow_all = True
+            elif source_kind == "restricted":
+                result.warnings.append(f"UFW allow rule for any port is restricted to {source_value}")
+            else:
+                result.unknown_all = True
+                result.warnings.append(f"Cannot determine source scope for UFW rule: {line}")
             continue
         parsed = re.fullmatch(r"(\d+(?:[:,]\d+)*)(?:/(tcp|udp))?", target, re.I)
-        if not parsed:
-            raise Unknown(f"Cannot map UFW allow rule to a TCP port: {target}")
-        if (parsed.group(2) or "tcp").lower() == "tcp":
-            ports.update(_ports_from_spec(parsed.group(1)))
-    return "deny", ports, allow_all
+        if parsed:
+            try:
+                rule_ports = _ports_from_spec(parsed.group(1))
+            except Unknown as exc:
+                result.unknown_all = True
+                result.warnings.append(str(exc))
+                continue
+            if (parsed.group(2) or "tcp").lower() == "udp":
+                continue
+        elif target.lower() in profile_map:
+            try:
+                rule_ports = _ufw_profile_ports(profile_map[target.lower()])
+            except Unknown as exc:
+                result.unknown_all = True
+                result.warnings.append(f"Cannot map UFW allow rule {target}: {exc}")
+                continue
+            if not rule_ports:
+                continue
+        else:
+            result.unknown_all = True
+            result.warnings.append(f"Cannot map UFW allow rule to a TCP port: {target}")
+            continue
+        if source_kind == "any":
+            result.ports.update(rule_ports)
+        elif source_kind == "restricted":
+            for port in rule_ports:
+                result.restricted.setdefault(port, set()).add(source_value)
+        else:
+            result.unknown_ports.update(rule_ports)
+            result.warnings.append(f"Cannot determine source scope for UFW rule: {line}")
+    return result
 
 
 def _iptables_inbound_policy(text):
@@ -821,28 +938,29 @@ def _iptables_inbound_policy(text):
 
 def _firewall_reachability(ctx):
     if not ctx.privileged:
-        return "unknown", set(), False, False, "Firewall status unavailable without root privileges"
+        return FirewallPolicy("unknown"), False, "Firewall status unavailable without root privileges"
     try:
         if ctx.inspector.runner.which("ufw"):
-            state, ports, allow_all = _ufw_inbound_policy(ctx.cached_command(["ufw", "status", "verbose"]))
+            profiles = _load_ufw_profiles(ctx)
+            policy = _ufw_inbound_policy(ctx.cached_command(["ufw", "status", "verbose"]), profiles=profiles)
             ipv6 = False
-            if state == "deny":
+            if policy.state == "deny":
                 try:
                     settings = ctx.read("/etc/default/ufw")
                     ipv6 = bool(re.search(r"(?im)^\s*IPV6\s*=\s*[\"']?yes[\"']?\s*(?:#.*)?$", settings))
                 except (OSError, UnicodeError, Unknown):
                     pass
-            return state, ports, allow_all, ipv6, f"UFW inbound policy: {state}"
+            return policy, ipv6, f"UFW inbound policy: {policy.state}"
         if ctx.inspector.runner.which("nft"):
             text = ctx.cached_command(["nft", "list", "ruleset"])
             if re.search(r"hook\s+input\b[^\n}]*\bpolicy\s+drop\b", text, re.I):
                 raise Unknown("Cannot establish the address family and effective nftables rules")
         if ctx.inspector.runner.which("iptables"):
             state, ports, allow_all = _iptables_inbound_policy(ctx.cached_command(["iptables", "-S"]))
-            return state, ports, allow_all, False, f"iptables INPUT policy: {state}"
+            return FirewallPolicy(state, ports, allow_all), False, f"iptables INPUT policy: {state}"
         raise Unknown("No supported firewall policy could be read")
     except (Unknown, OSError, UnicodeError, subprocess.TimeoutExpired, ValueError) as exc:
-        return "unknown", set(), False, False, f"Firewall status or rules unavailable: {exc}"
+        return FirewallPolicy("unknown"), False, f"Firewall status or rules unavailable: {exc}"
 
 
 def exposed_listeners(ctx):
@@ -912,22 +1030,37 @@ def exposed_listeners(ctx):
         exposed.append((host, display, process_text, port, by_process, by_port))
     if not exposed:
         return "pass", "No non-exempt exposed listeners"
-    state, firewall_ports, allow_all, ipv6, firewall_note = _firewall_reachability(ctx)
+    policy, ipv6, firewall_note = _firewall_reachability(ctx)
+    state = policy.state
     lines, sensitive, inferred, filtered = [], False, False, False
     ipv6_unverified = False
     for host, display, process_text, port, by_process, by_port in exposed:
         ipv6_unverified |= state == "deny" and host != "0.0.0.0" and not ipv6
-        blocked_by_default = (state == "deny" and not allow_all and port not in firewall_ports
+        restricted_sources = policy.restricted.get(port, set())
+        allowed_from_any = policy.allow_all or port in policy.ports
+        scope_unknown = policy.unknown_all or port in policy.unknown_ports
+        blocked_by_default = (state == "deny" and not allowed_from_any and not scope_unknown
                               and (host == "0.0.0.0" or ipv6))
-        if blocked_by_default:
+        if allowed_from_any:
+            sensitive |= by_process or by_port
+            inferred |= by_port and not by_process
+            lines.append(f"{display} {process_text}")
+        elif blocked_by_default and restricted_sources:
+            filtered = True
+            sources_text = ", ".join(sorted(restricted_sources))
+            lines.append(f"{display} {process_text} — restricted to {sources_text}")
+        elif blocked_by_default:
             filtered = True
             lines.append(f"{display} {process_text} — listening but not reachable from the network by default")
         else:
             sensitive |= by_process or by_port
             inferred |= by_port and not by_process
-            lines.append(f"{display} {process_text}")
+            note = f" — restricted to {', '.join(sorted(restricted_sources))}" if restricted_sources else ""
+            lines.append(f"{display} {process_text}{note}")
     if state != "deny":
         lines.append(firewall_note)
+    elif policy.warnings:
+        lines.extend(policy.warnings)
     if ipv6_unverified:
         lines.append("IPv6 firewall coverage could not be verified")
     return ("fail", "Exposed listeners:\n" + "\n".join(sorted(set(lines))),
